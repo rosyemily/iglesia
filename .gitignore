@@ -1,0 +1,9 @@
+/*
+!/wp-content/
+!/database/
+!.gitignore
+
+/wp-content/cache/
+/wp-content/upgrade/
+/wp-content/backups-dup-lite/
+/wp-content/ai1wm-backups/

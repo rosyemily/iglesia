@@ -1,0 +1,15 @@
+Version 1.0
+i) Initial version Release
+
+Version 1.0.1
+i) Added images license.
+
+Version 1.0.2
+i) Resolved minor css issues.
+
+Version 1.0.3
+i) Resolved minor css issues.
+
+Version 1.0.4
+i) Resolved minor css issues.
+

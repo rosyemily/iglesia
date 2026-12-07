@@ -1,0 +1,713 @@
+
+[16:56:21 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:10:24 UTC] [SUCCESS] {"required_plugins":{"active":[],"inactive":[],"notinstalled":[{"slug":"spectra-blocks","init":"spectra-blocks\/spectra-blocks.php","name":"Spectra Blocks","action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=spectra-blocks&_wpnonce=d80a973233"},{"slug":"sureforms","init":"sureforms\/sureforms.php","name":"SureForms","action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=sureforms&_wpnonce=347b19b61e"}]},"third_party_required_plugins":[],"update_avilable_plugins":[],"incompatible_plugins":[],"error":false} | Context: {"required_plugins":{"active":[],"inactive":[],"notinstalled":[{"slug":"spectra-blocks","init":"spectra-blocks\/spectra-blocks.php","name":"Spectra Blocks","action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=spectra-blocks&_wpnonce=d80a973233"},{"slug":"sureforms","init":"sureforms\/sureforms.php","name":"SureForms","action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=sureforms&_wpnonce=347b19b61e"}]},"third_party_required_plugins":[],"update_avilable_plugins":[],"incompatible_plugins":[],"error":false}
+[17:10:25 UTC] [SUCCESS] {"permissions":{"is_readable":true,"is_writable":true,"is_wp_filesystem":true},"directory":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads"} | Context: {"permissions":{"is_readable":true,"is_writable":true,"is_wp_filesystem":true},"directory":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads"}
+[17:40:48 UTC] [SUCCESS] {"required_plugins":{"active":[],"inactive":[],"notinstalled":[{"slug":"spectra-blocks","init":"spectra-blocks\/spectra-blocks.php","name":"Spectra Blocks","action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=spectra-blocks&_wpnonce=d80a973233"},{"slug":"sureforms","init":"sureforms\/sureforms.php","name":"SureForms","action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=sureforms&_wpnonce=347b19b61e"}]},"third_party_required_plugins":[],"update_avilable_plugins":[],"incompatible_plugins":[],"error":false} | Context: {"required_plugins":{"active":[],"inactive":[],"notinstalled":[{"slug":"spectra-blocks","init":"spectra-blocks\/spectra-blocks.php","name":"Spectra Blocks","action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=spectra-blocks&_wpnonce=d80a973233"},{"slug":"sureforms","init":"sureforms\/sureforms.php","name":"SureForms","action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=sureforms&_wpnonce=347b19b61e"}]},"third_party_required_plugins":[],"update_avilable_plugins":[],"incompatible_plugins":[],"error":false}
+[17:40:49 UTC] [SUCCESS] {"permissions":{"is_readable":true,"is_writable":true,"is_wp_filesystem":true},"directory":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads"} | Context: {"permissions":{"is_readable":true,"is_writable":true,"is_wp_filesystem":true},"directory":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads"}
+[17:42:54 UTC] [SUCCESS] {"required_plugins":{"active":[],"inactive":[],"notinstalled":[{"slug":"spectra-blocks","init":"spectra-blocks\/spectra-blocks.php","name":"Spectra Blocks","action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=spectra-blocks&_wpnonce=d80a973233"},{"slug":"sureforms","init":"sureforms\/sureforms.php","name":"SureForms","action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=sureforms&_wpnonce=347b19b61e"},{"name":"SureDonation","slug":"suredonation","init":"suredonation\/suredonation.php","optional":true,"action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=suredonation&_wpnonce=e3d000f73b"},{"name":"SureRank","slug":"surerank","init":"surerank\/surerank.php","optional":true,"action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=surerank&_wpnonce=ab73d98289"},{"name":"SureCookie","slug":"surecookie","init":"surecookie\/surecookie.php","optional":true,"action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=surecookie&_wpnonce=193dd02f95"}]},"third_party_required_plugins":[],"update_avilable_plugins":[],"incompatible_plugins":[],"error":false} | Context: {"required_plugins":{"active":[],"inactive":[],"notinstalled":[{"slug":"spectra-blocks","init":"spectra-blocks\/spectra-blocks.php","name":"Spectra Blocks","action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=spectra-blocks&_wpnonce=d80a973233"},{"slug":"sureforms","init":"sureforms\/sureforms.php","name":"SureForms","action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=sureforms&_wpnonce=347b19b61e"},{"name":"SureDonation","slug":"suredonation","init":"suredonation\/suredonation.php","optional":true,"action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=suredonation&_wpnonce=e3d000f73b"},{"name":"SureRank","slug":"surerank","init":"surerank\/surerank.php","optional":true,"action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=surerank&_wpnonce=ab73d98289"},{"name":"SureCookie","slug":"surecookie","init":"surecookie\/surecookie.php","optional":true,"action":"http:\/\/localhost\/iglesia\/wp-admin\/update.php?action=install-plugin&plugin=surecookie&_wpnonce=193dd02f95"}]},"third_party_required_plugins":[],"update_avilable_plugins":[],"incompatible_plugins":[],"error":false}
+[17:43:11 UTC] [INFO] Starting import process | Context: {"template_type":"classic","uuid":""}
+[17:43:11 UTC] [INFO] Started Import Process
+[17:43:11 UTC] [INFO] # System Details: 
+[17:43:11 UTC] [INFO] Debug Mode 		: Disabled
+[17:43:11 UTC] [INFO] Operating System 	: WINNT
+[17:43:11 UTC] [INFO] Software 		: Apache/2.4.58 (Win64) OpenSSL/3.1.3 PHP/8.2.12
+[17:43:11 UTC] [INFO] MySQL version 		: 10.4.32
+[17:43:11 UTC] [INFO] XML Reader 		: Yes
+[17:43:11 UTC] [INFO] PHP Version 		: 8.2.12
+[17:43:11 UTC] [INFO] PHP Max Input Vars 	: 1000
+[17:43:11 UTC] [INFO] PHP Max Post Size 	: 40M
+[17:43:11 UTC] [INFO] PHP Extension GD 	: No
+[17:43:11 UTC] [INFO] PHP Max Execution Time 	: 120
+[17:43:11 UTC] [INFO] Max Upload Size 	: 40 MB
+[17:43:11 UTC] [INFO] Memory Limit 		: Current memory limit 40M. We recommend setting memory to at least 64M.
+[17:43:11 UTC] [INFO] Timezone 		: America/Guatemala
+[17:43:11 UTC] [INFO] 
+-----
+
+[17:43:11 UTC] [INFO] Importing Started! - 17:43:11 UTC
+[17:43:11 UTC] [INFO] ---
+
+[17:43:11 UTC] [INFO] WHY IMPORT PROCESS CAN FAIL? READ THIS - 
+[17:43:11 UTC] [INFO] https://wpastra.com/docs/?p=1314&utm_source=demo-import-panel&utm_campaign=import-error&utm_medium=wp-dashboard
+
+[17:43:11 UTC] [INFO] ---
+
+[17:43:11 UTC] [SUCCESS] Import process start flag set successfully | Context: {"template_type":"classic"}
+[17:43:15 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:43:16 UTC] [INFO] Image subsizes deferral enabled for import
+[17:43:36 UTC] [INFO] Image subsizes deferral enabled for import
+[17:44:16 UTC] [INFO] Image subsizes deferral enabled for import
+[17:44:16 UTC] [INFO] Image subsizes deferral enabled for import
+[17:44:20 UTC] [SUCCESS] Plugin Activated | Context: {"success":true,"status":"activated","message":"Plugin Activated"}
+[17:44:20 UTC] [INFO] Image subsizes deferral enabled for import
+[17:44:20 UTC] [INFO] Image subsizes deferral enabled for import
+[17:44:20 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:44:21 UTC] [INFO] Image subsizes deferral enabled for import
+[17:44:20 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:44:20 UTC] [INFO] Plugin install clear directory options returned
+[17:44:29 UTC] [INFO] Image subsizes deferral enabled for import
+[17:44:31 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:44:31 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:44:31 UTC] [INFO] Plugin install clear directory options returned
+[17:44:36 UTC] [INFO] Image subsizes deferral enabled for import
+[17:44:37 UTC] [INFO] Image subsizes deferral enabled for import
+[17:44:41 UTC] [INFO] Image subsizes deferral enabled for import
+[17:44:38 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:44:38 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:44:38 UTC] [INFO] Plugin install clear directory options returned
+[17:44:43 UTC] [INFO] Image subsizes deferral enabled for import
+[17:45:02 UTC] [INFO] Image subsizes deferral enabled for import
+[17:44:44 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:44:44 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:44:44 UTC] [INFO] Plugin install clear directory options returned
+[17:45:04 UTC] [INFO] Image subsizes deferral enabled for import
+[17:45:05 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:45:05 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:45:05 UTC] [INFO] Plugin install clear directory options returned
+[17:45:13 UTC] [INFO] Image subsizes deferral enabled for import
+[17:45:14 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:45:14 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:45:14 UTC] [INFO] Plugin install clear directory options returned
+[17:45:22 UTC] [INFO] Image subsizes deferral enabled for import
+[17:45:23 UTC] [INFO] Image subsizes deferral enabled for import
+[17:45:22 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:45:22 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:45:22 UTC] [INFO] Plugin install clear directory options returned
+[17:45:28 UTC] [INFO] Image subsizes deferral enabled for import
+[17:45:30 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:45:30 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:45:30 UTC] [INFO] Plugin install clear directory options returned
+[17:45:38 UTC] [INFO] Image subsizes deferral enabled for import
+[17:45:39 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:45:39 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:45:39 UTC] [INFO] Plugin install clear directory options returned
+[17:45:44 UTC] [INFO] Image subsizes deferral enabled for import
+[17:46:16 UTC] [INFO] Image subsizes deferral enabled for import
+[17:46:19 UTC] [INFO] Image subsizes deferral enabled for import
+[17:47:16 UTC] [INFO] Image subsizes deferral enabled for import
+[17:48:39 UTC] [INFO] Image subsizes deferral enabled for import
+[17:48:42 UTC] [INFO] Image subsizes deferral enabled for import
+[17:48:49 UTC] [INFO] Image subsizes deferral enabled for import
+[17:48:49 UTC] [INFO] Image subsizes deferral enabled for import
+[17:48:52 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:48:52 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:48:52 UTC] [INFO] Plugin install clear directory options returned
+[17:49:04 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:04 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:04 UTC] [SUCCESS] Plugin Activated | Context: {"success":true,"status":"activated","message":"Plugin Activated"}
+[17:49:05 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:49:05 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:49:05 UTC] [INFO] Plugin install clear directory options returned
+[17:49:13 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:13 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:14 UTC] [SUCCESS] Plugin Activated | Context: {"success":true,"status":"activated","message":"Plugin Activated"}
+[17:49:15 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:14 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:49:14 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:49:14 UTC] [INFO] Plugin install clear directory options returned
+[17:49:21 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:21 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:21 UTC] [SUCCESS] Plugin Activated | Context: {"success":true,"status":"activated","message":"Plugin Activated"}
+[17:49:22 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:49:22 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:49:22 UTC] [INFO] Plugin install clear directory options returned
+[17:49:31 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:31 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:31 UTC] [SUCCESS] Plugin Activated | Context: {"success":true,"status":"activated","message":"Plugin Activated"}
+[17:49:32 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:49:32 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:49:32 UTC] [INFO] Plugin install clear directory options returned
+[17:49:38 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:38 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:39 UTC] [SUCCESS] Plugin Activated | Context: {"success":true,"status":"activated","message":"Plugin Activated"}
+[17:49:42 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:43 UTC] [INFO] All required plugins verified successfully.
+[17:49:46 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:47 UTC] [INFO] There was an error on website: Uncaught Error
+[17:49:47 UTC] [INFO] Error: Failed opening required 'C:\xampp\htdocs\iglesia\wp-content\plugins\spectra-blocks/classes/class-spectra-blocks-learn-actions.php' (include_path='C:\xampp\php\PEAR') in C:\xampp\htdocs\iglesia\wp-content\plugins\spectra-blocks\classes\class-spectra-blocks-loader.php:132
+Stack trace:
+#0 C:\xampp\htdocs\iglesia\wp-content\plugins\spectra-blocks\classes\class-spectra-blocks-loader.php(28): Spectra_Blocks_Loader::load_infrastructure()
+#1 C:\xampp\htdocs\iglesia\wp-includes\class-wp-hook.php(353): Spectra_Blocks_Loader::load_plugin('')
+#2 C:\xampp\htdocs\iglesia\wp-includes\class-wp-hook.php(377): WP_Hook->apply_filters(NULL, Array)
+#3 C:\xampp\htdocs\iglesia\wp-includes\plugin.php(523): WP_Hook->do_action(Array)
+#4 C:\xampp\htdocs\iglesia\wp-settings.php(630): do_action('plugins_loaded')
+#5 C:\xampp\htdocs\iglesia\wp-config.php(102): require_once('C:\\xampp\\htdocs...')
+#6 C:\xampp\htdocs\iglesia\wp-load.php(50): require_once('C:\\xampp\\htdocs...')
+#7 C:\xampp\htdocs\iglesia\wp-admin\admin-ajax.php(22): require_once('C:\\xampp\\htdocs...')
+#8 {main}
+[17:49:51 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:40 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:49:40 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:49:40 UTC] [INFO] Plugin install clear directory options returned
+[17:49:52 UTC] [INFO] ---
+
+[17:49:52 UTC] [INFO] Starting import customizer settings
+[17:49:52 UTC] [INFO] Importing customizer settings | Context: {"settings_count":0}
+[17:49:52 UTC] [INFO] Fetched customizer data from site data | Context: {"settings_count":2}
+[17:49:52 UTC] [INFO] Starting customizer settings import | Context: {"settings_count":2}
+[17:49:52 UTC] [INFO] Validating customizer data keys | Context: {"keys":["astra-settings","custom-css"]}
+[17:49:52 UTC] [INFO] Old customizer data backed up
+[17:49:52 UTC] [SUCCESS] Astra theme settings updated | Context: {"option_key":"astra-settings"}
+[17:49:52 UTC] [SUCCESS] Custom CSS updated | Context: {"option_key":"custom-css"}
+[17:49:52 UTC] [SUCCESS] Customizer settings import completed successfully
+[17:49:52 UTC] [SUCCESS] Customizer settings imported successfully
+[17:49:54 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:54 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:54 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:55 UTC] [SUCCESS] Plugin Activated | Context: {"success":true,"status":"activated","message":"Plugin Activated"}
+[17:49:56 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:49:57 UTC] [INFO] ---
+
+[17:49:58 UTC] [INFO] Image subsizes deferral enabled for import
+[17:49:57 UTC] [INFO] Starting XML preparation process
+[17:49:57 UTC] [INFO] Starting XML data preparation | Context: {"wxr_url":"https:\/\/websitedemos.net\/wp-content\/uploads\/astra-sites\/1618\/wxr.xml"}
+[17:49:57 UTC] [INFO] info | Context: {"url":"https:\/\/websitedemos.net\/wp-content\/uploads\/astra-sites\/1618\/wxr.xml","host":"websitedemos.net"}
+[17:49:57 UTC] [INFO] WXR URL validation passed
+[17:49:57 UTC] [INFO] Starting XML file download | Context: {"url":"https:\/\/websitedemos.net\/wp-content\/uploads\/astra-sites\/1618\/wxr.xml"}
+[17:49:57 UTC] [INFO] info | Context: {"file_url":"https:\/\/websitedemos.net\/wp-content\/uploads\/astra-sites\/1618\/wxr.xml","timeout_seconds":300}
+[17:49:58 UTC] [INFO] success | Context: {"file_url":"https:\/\/websitedemos.net\/wp-content\/uploads\/astra-sites\/1618\/wxr.xml","file_size":417572,"uploaded_file":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads\/wxr.xml"}
+[17:49:58 UTC] [SUCCESS] XML file downloaded successfully | Context: {"file_path":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads\/wxr.xml"}
+[17:49:58 UTC] [INFO] Inserting XML file as attachment | Context: {"filename":"wxr.xml"}
+[17:49:58 UTC] [SUCCESS] XML attachment created | Context: {"post_id":88}
+[17:49:58 UTC] [INFO] Generating attachment metadata | Context: {"post_id":88}
+[17:49:58 UTC] [INFO] Parsing XML data from file | Context: {"post_id":88}
+[17:49:58 UTC] [INFO] info | Context: {"xml_file_path":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads\/wxr.xml","xml_post_id":88}
+[17:49:58 UTC] [INFO] success | Context: {"xml_file_path":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads\/wxr.xml","post_count":26,"media_count":58,"author_count":1,"comment_count":0,"term_count":7}
+[17:49:58 UTC] [SUCCESS] XML data preparation completed successfully | Context: {"post_id":88,"has_data":true}
+[17:50:01 UTC] [INFO] Image subsizes deferral enabled for import
+[17:50:02 UTC] [INFO] Image subsizes deferral enabled for import
+[17:50:02 UTC] [FATAL] There was an error on website: Uncaught Error - Class "SRFM\Admin\Admin" not found | Context: {"error_type":"Uncaught Error","message":"Class \"SRFM\\Admin\\Admin\" not found","file":"C:\\xampp\\htdocs\\iglesia\\wp-content\\plugins\\sureforms\\plugin-loader.php","line":222,"trace":"#0 C:\\xampp\\htdocs\\iglesia\\wp-includes\\class-wp-hook.php(353): SRFM\\Plugin_Loader->load_classes('')\n#1 C:\\xampp\\htdocs\\iglesia\\wp-includes\\class-wp-hook.php(377): WP_Hook->apply_filters(NULL, Array)\n#2 C:\\xampp\\htdocs\\iglesia\\wp-includes\\plugin.php(523): WP_Hook->do_action(Array)\n#3 C:\\xampp\\htdocs\\iglesia\\wp-settings.php(779): do_action('init')\n#4 C:\\xampp\\htdocs\\iglesia\\wp-config.php(102): require_once('C:\\\\xampp\\\\htdocs...')\n#5 C:\\xampp\\htdocs\\iglesia\\wp-load.php(50): require_once('C:\\\\xampp\\\\htdocs...')\n#6 C:\\xampp\\htdocs\\iglesia\\wp-admin\\admin-ajax.php(22): require_once('C:\\\\xampp\\\\htdocs...')\n#7 {main}"}
+[17:49:56 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:49:56 UTC] [INFO] Plugin install clear directory options returned
+[17:50:08 UTC] [INFO] Image subsizes deferral enabled for import
+[17:50:08 UTC] [INFO] Image subsizes deferral enabled for import
+[17:50:09 UTC] [SUCCESS] Plugin Activated | Context: {"success":true,"status":"activated","message":"Plugin Activated"}
+[17:50:10 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:50:10 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:50:10 UTC] [INFO] Plugin install clear directory options returned
+[17:50:17 UTC] [INFO] Image subsizes deferral enabled for import
+[17:50:17 UTC] [INFO] Image subsizes deferral enabled for import
+[17:50:18 UTC] [SUCCESS] Plugin Activated | Context: {"success":true,"status":"activated","message":"Plugin Activated"}
+[17:50:20 UTC] [INFO] Image subsizes deferral enabled for import
+[17:50:19 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:50:19 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:50:19 UTC] [INFO] Plugin install clear directory options returned
+[17:50:29 UTC] [INFO] Image subsizes deferral enabled for import
+[17:50:29 UTC] [INFO] Image subsizes deferral enabled for import
+[17:50:30 UTC] [SUCCESS] Plugin Activated | Context: {"success":true,"status":"activated","message":"Plugin Activated"}
+[17:50:30 UTC] [INFO] Checking if plugin directory clearing is needed
+[17:50:30 UTC] [INFO] Plugin install clear directory enabled - Will clear destination directory
+[17:50:30 UTC] [INFO] Plugin install clear directory options returned
+[17:50:37 UTC] [INFO] Image subsizes deferral enabled for import
+[17:50:38 UTC] [SUCCESS] Plugin Activated | Context: {"success":true,"status":"activated","message":"Plugin Activated"}
+[17:51:47 UTC] [INFO] Image subsizes deferral enabled for import
+[17:51:50 UTC] [INFO] Image subsizes deferral enabled for import
+[17:51:52 UTC] [INFO] Image subsizes deferral enabled for import
+[17:53:08 UTC] [INFO] Image subsizes deferral enabled for import
+[17:53:13 UTC] [INFO] Image subsizes deferral enabled for import
+[17:54:06 UTC] [INFO] Image subsizes deferral enabled for import
+[17:55:06 UTC] [INFO] Image subsizes deferral enabled for import
+[17:55:07 UTC] [INFO] Image subsizes deferral enabled for import
+[17:56:07 UTC] [INFO] Image subsizes deferral enabled for import
+[17:56:11 UTC] [INFO] Image subsizes deferral enabled for import
+[17:57:31 UTC] [INFO] Image subsizes deferral enabled for import
+[17:57:34 UTC] [INFO] Image subsizes deferral enabled for import
+[17:57:34 UTC] [INFO] Image subsizes deferral enabled for import
+[17:57:40 UTC] [INFO] Image subsizes deferral enabled for import
+[17:57:40 UTC] [INFO] Image subsizes deferral enabled for import
+[17:57:43 UTC] [INFO] Image subsizes deferral enabled for import
+[17:57:44 UTC] [INFO] Image subsizes deferral enabled for import
+[17:57:45 UTC] [INFO] ---
+
+[17:57:45 UTC] [INFO] Starting import customizer settings
+[17:57:45 UTC] [INFO] Importing customizer settings | Context: {"settings_count":0}
+[17:57:45 UTC] [INFO] Fetched customizer data from site data | Context: {"settings_count":2}
+[17:57:45 UTC] [INFO] Starting customizer settings import | Context: {"settings_count":2}
+[17:57:45 UTC] [INFO] Validating customizer data keys | Context: {"keys":["astra-settings","custom-css"]}
+[17:57:45 UTC] [INFO] Old customizer data backed up
+[17:57:45 UTC] [SUCCESS] Astra theme settings updated | Context: {"option_key":"astra-settings"}
+[17:57:45 UTC] [SUCCESS] Custom CSS updated | Context: {"option_key":"custom-css"}
+[17:57:45 UTC] [SUCCESS] Customizer settings import completed successfully
+[17:57:45 UTC] [SUCCESS] Customizer settings imported successfully
+[17:57:46 UTC] [INFO] Image subsizes deferral enabled for import
+[17:57:48 UTC] [INFO] Image subsizes deferral enabled for import
+[17:57:48 UTC] [INFO] ---
+
+[17:57:48 UTC] [INFO] Starting XML preparation process
+[17:57:48 UTC] [INFO] Starting XML data preparation | Context: {"wxr_url":"https:\/\/websitedemos.net\/wp-content\/uploads\/astra-sites\/1618\/wxr.xml"}
+[17:57:48 UTC] [INFO] info | Context: {"url":"https:\/\/websitedemos.net\/wp-content\/uploads\/astra-sites\/1618\/wxr.xml","host":"websitedemos.net"}
+[17:57:48 UTC] [INFO] WXR URL validation passed
+[17:57:48 UTC] [INFO] Starting XML file download | Context: {"url":"https:\/\/websitedemos.net\/wp-content\/uploads\/astra-sites\/1618\/wxr.xml"}
+[17:57:48 UTC] [INFO] info | Context: {"file_url":"https:\/\/websitedemos.net\/wp-content\/uploads\/astra-sites\/1618\/wxr.xml","timeout_seconds":300}
+[17:57:48 UTC] [INFO] success | Context: {"file_url":"https:\/\/websitedemos.net\/wp-content\/uploads\/astra-sites\/1618\/wxr.xml","file_size":417572,"uploaded_file":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads\/wxr-1.xml"}
+[17:57:48 UTC] [SUCCESS] XML file downloaded successfully | Context: {"file_path":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads\/wxr-1.xml"}
+[17:57:48 UTC] [INFO] Inserting XML file as attachment | Context: {"filename":"wxr.xml"}
+[17:57:48 UTC] [SUCCESS] XML attachment created | Context: {"post_id":89}
+[17:57:48 UTC] [INFO] Generating attachment metadata | Context: {"post_id":89}
+[17:57:48 UTC] [INFO] Parsing XML data from file | Context: {"post_id":89}
+[17:57:48 UTC] [INFO] info | Context: {"xml_file_path":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads\/wxr-1.xml","xml_post_id":89}
+[17:57:48 UTC] [INFO] success | Context: {"xml_file_path":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads\/wxr-1.xml","post_count":26,"media_count":58,"author_count":1,"comment_count":0,"term_count":7}
+[17:57:48 UTC] [SUCCESS] XML data preparation completed successfully | Context: {"post_id":89,"has_data":true}
+[17:57:50 UTC] [INFO] Image subsizes deferral enabled for import
+[17:57:51 UTC] [INFO] Image subsizes deferral enabled for import
+[17:57:51 UTC] [INFO] info | Context: {"xml_url_provided":false}
+[17:57:51 UTC] [INFO] info | Context: {"xml_url":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads\/wxr-1.xml","file_size":417572}
+[17:58:32 UTC] [INFO] success | Context: {"post_id":2461,"post_type":"custom_css","original_id":4,"post_title":"astra"}
+[17:58:40 UTC] [INFO] Image subsizes deferral enabled for import
+[17:58:32 UTC] [INFO] success | Context: {"post_id":978,"post_type":"custom_css","original_id":978,"post_title":"astra"}
+[17:58:50 UTC] [INFO] success | Context: {"post_id":960,"post_type":"page","original_id":960,"post_title":"Home"}
+[17:58:50 UTC] [INFO] success | Context: {"post_id":962,"post_type":"page","original_id":962,"post_title":"About"}
+[17:58:50 UTC] [INFO] success | Context: {"post_id":964,"post_type":"page","original_id":964,"post_title":"Services"}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":966,"post_type":"page","original_id":966,"post_title":"Projects"}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":968,"post_type":"page","original_id":968,"post_title":"Contact"}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":970,"post_type":"nav_menu_item","original_id":970,"post_title":""}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":971,"post_type":"nav_menu_item","original_id":971,"post_title":""}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":972,"post_type":"nav_menu_item","original_id":972,"post_title":""}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":973,"post_type":"nav_menu_item","original_id":973,"post_title":""}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":974,"post_type":"nav_menu_item","original_id":974,"post_title":""}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":1058,"post_type":"wp_block","original_id":1058,"post_title":"footer"}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":1143,"post_type":"nav_menu_item","original_id":1143,"post_title":"Study Nature"}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":1144,"post_type":"nav_menu_item","original_id":1144,"post_title":"Nature is a gift"}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":1145,"post_type":"nav_menu_item","original_id":1145,"post_title":"A second spring"}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":1146,"post_type":"nav_menu_item","original_id":1146,"post_title":"Smiles of nature"}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":1147,"post_type":"nav_menu_item","original_id":1147,"post_title":"Just let it rain"}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":2211,"post_type":"nav_menu_item","original_id":2211,"post_title":"12 Avenue, New York, NY 10160"}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":2212,"post_type":"nav_menu_item","original_id":2212,"post_title":"+1 910-626-85255"}
+[17:58:51 UTC] [INFO] success | Context: {"post_id":2213,"post_type":"nav_menu_item","original_id":2213,"post_title":"contact@nature.com"}
+[17:58:52 UTC] [INFO] success | Context: {"post_id":2436,"post_type":"sureforms_form","original_id":2436,"post_title":"Simple Contact Form"}
+[17:58:52 UTC] [INFO] success | Context: {"post_id":1059,"post_type":"wp_block","original_id":1059,"post_title":"CTA"}
+[17:58:52 UTC] [INFO] success | Context: {"post_id":1067,"post_type":"wp_block","original_id":1067,"post_title":"sub-hero"}
+[17:58:52 UTC] [INFO] success | Context: {"post_id":1214,"post_type":"wp_global_styles","original_id":1214,"post_title":"Custom Styles"}
+[17:58:52 UTC] [INFO] success | Context: {"post_id":2488,"post_type":"wp_global_styles","original_id":2488,"post_title":"Custom Styles"}
+[17:58:52 UTC] [INFO] success | Context: {"xml_url":"C:\\xampp\\htdocs\\iglesia\/wp-content\/uploads\/wxr-1.xml"}
+[17:58:53 UTC] [INFO] Image subsizes deferral enabled for import
+[17:58:53 UTC] [INFO] Image subsizes deferral enabled for import
+[17:58:54 UTC] [INFO] ---
+
+[17:58:54 UTC] [INFO] Starting import options
+[17:58:54 UTC] [INFO] Importing site options | Context: {"options":[]}
+[17:58:54 UTC] [INFO] Starting site options import | Context: {"options_count":62}
+[17:58:54 UTC] [INFO] Old site options backed up
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"woocommerce_product_attributes"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"woocommerce_product_attributes"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"woocommerce_product_cat_list"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"woocommerce_product_cat_list"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"woocommerce_product_cat"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"woocommerce_product_cat"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"custom_logo"}
+[17:58:54 UTC] [INFO] Importing custom logo | Context: {"logo_id":"https:\/\/websitedemos.net\/sierra-nature-09\/wp-content\/uploads\/sites\/1618\/2018\/12\/sierra_nature_logo_color.png"}
+[17:58:54 UTC] [INFO] info | Context: {"url":"https:\/\/websitedemos.net\/sierra-nature-09\/wp-content\/uploads\/sites\/1618\/2018\/12\/sierra_nature_logo_color.png"}
+[17:58:54 UTC] [INFO] info | Context: {"url":"https:\/\/websitedemos.net\/sierra-nature-09\/wp-content\/uploads\/sites\/1618\/2018\/12\/sierra_nature_logo_color.png","sha1":"ceb136c99f4d879848453d51143de507b5f2ca6f"}
+[17:58:54 UTC] [INFO] info | Context: {"url":"https:\/\/websitedemos.net\/sierra-nature-09\/wp-content\/uploads\/sites\/1618\/2018\/12\/sierra_nature_logo_color.png","sha1":"ceb136c99f4d879848453d51143de507b5f2ca6f"}
+[17:58:54 UTC] [INFO] success | Context: {"url":"https:\/\/websitedemos.net\/sierra-nature-09\/wp-content\/uploads\/sites\/1618\/2018\/12\/sierra_nature_logo_color.png","attachment_id":"351","attachment_url":"http:\/\/localhost\/iglesia\/wp-content\/uploads\/sierra_nature_logo_color.png"}
+[17:58:54 UTC] [INFO] success | Context: {"url":"https:\/\/websitedemos.net\/sierra-nature-09\/wp-content\/uploads\/sites\/1618\/2018\/12\/sierra_nature_logo_color.png","attachment_id":"351"}
+[17:58:54 UTC] [INFO] success | Context: {"url":"https:\/\/websitedemos.net\/sierra-nature-09\/wp-content\/uploads\/sites\/1618\/2018\/12\/sierra_nature_logo_color.png","attachment_id":"351","logo_url":"http:\/\/localhost\/iglesia\/wp-content\/uploads\/sierra_nature_logo_color.png"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"nav_menu_locations"}
+[17:58:54 UTC] [INFO] Setting navigation menu locations | Context: {"menu_count":1}
+[17:58:54 UTC] [INFO] info | Context: {"total_locations":1}
+[17:58:54 UTC] [INFO] info | Context: {"location":"primary","slug":"primary-menu","menu_id":6}
+[17:58:54 UTC] [INFO] success | Context: {"successful_mappings":1,"failed_locations":[],"total_locations":1}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"show_on_front"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"show_on_front"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"page_on_front"}
+[17:58:54 UTC] [INFO] Updating page ID option | Context: {"option_name":"page_on_front","option_value":"Home"}
+[17:58:54 UTC] [INFO] info | Context: {"option_name":"page_on_front","option_value":"Home"}
+[17:58:54 UTC] [INFO] success | Context: {"option_name":"page_on_front","page_title":"Home","page_id":960}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"page_for_posts"}
+[17:58:54 UTC] [INFO] Updating page ID option | Context: {"option_name":"page_for_posts","option_value":""}
+[17:58:54 UTC] [INFO] warning | Context: {"option_name":"page_for_posts"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"_fl_builder_enabled_icons"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"_fl_builder_enabled_modules"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"_fl_builder_post_types"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"_fl_builder_color_presets"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"_fl_builder_services"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"_fl_builder_settings"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"_fl_builder_user_access"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"_fl_builder_enabled_templates"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_container_width"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_cpt_support"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_css_print_method"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_default_generic_fonts"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_disable_color_schemes"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_disable_typography_schemes"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_editor_break_lines"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_exclude_user_roles"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_global_image_lightbox"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_page_title_selector"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_scheme_color"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_scheme_color-picker]"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_scheme_typography"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_space_between_widgets"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_stretched_section_container"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_load_fa4_shim"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_active_kit"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_experiment-container"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"elementor_install_history"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"woocommerce_shop_page_title"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"woocommerce_shop_page_title"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"woocommerce_cart_page_title"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"woocommerce_cart_page_title"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"woocommerce_checkout_page_title"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"woocommerce_checkout_page_title"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"woocommerce_myaccount_page_title"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"woocommerce_myaccount_page_title"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"woocommerce_edit_address_page_title"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"woocommerce_edit_address_page_title"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"woocommerce_view_order_page_title"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"woocommerce_view_order_page_title"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"woocommerce_change_password_page_title"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"woocommerce_change_password_page_title"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"woocommerce_logout_page_title"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"woocommerce_logout_page_title"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"woocommerce_enable_guest_checkout"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"woocommerce_enable_checkout_login_reminder"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"woocommerce_enable_signup_and_login_from_checkout"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"woocommerce_enable_myaccount_registration"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"woocommerce_registration_generate_username"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"edd_settings"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"wpforms_settings"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"wpforms_settings"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"learndash_settings_theme_ld30"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"learndash_settings_courses_themes"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"srfm_general_settings_options"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"get_default_dynamic_block_option"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"srfm_default_dynamic_block_option"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"srfm_email_summary_settings_options"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"srfm_security_settings_options"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"cfvsw_global"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"cfvsw_shop"}
+[17:58:54 UTC] [INFO] Option value is null, skipping | Context: {"option_name":"cfvsw_style"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"astra-color-palettes"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"astra-color-palettes"}
+[17:58:54 UTC] [INFO] Processing option | Context: {"option_name":"astra-typography-presets"}
+[17:58:54 UTC] [INFO] Updating standard option | Context: {"option_name":"astra-typography-presets"}
+[17:58:54 UTC] [INFO] Running st_importer_import_site_options action
+[17:58:54 UTC] [SUCCESS] Classic templates WooCommerce options import completed successfully
+[17:58:54 UTC] [SUCCESS] Site options import completed successfully | Context: {"processed_count":19,"skipped_count":43,"total_count":62}
+[17:58:54 UTC] [SUCCESS] Site options Imported!
+[17:58:55 UTC] [INFO] Image subsizes deferral enabled for import
+[17:58:56 UTC] [INFO] ---
+
+[17:58:56 UTC] [INFO] Starting import widgets
+[17:58:56 UTC] [INFO] Importing widgets
+[17:58:56 UTC] [INFO] Starting widgets import
+[17:58:56 UTC] [INFO] Processing widget data | Context: {"data_type":"string","widgets_data_type":"string"}
+[17:58:56 UTC] [INFO] Parsing widget data from JSON string
+[17:58:56 UTC] [INFO] Importing widget data via ST_Widget_Importer
+[17:58:56 UTC] [INFO] Starting widget import process
+[17:58:56 UTC] [INFO] Checking available widgets | Context: {"widget_control_count":22}
+[17:58:56 UTC] [INFO] Widget availability check completed | Context: {"available_widget_count":18,"available_widgets":["pages","calendar","archives","media_audio","media_image","media_gallery","media_video","meta","search","text","categories","recent-posts","recent-comments","rss","tag_cloud","nav_menu","custom_html","block"]}
+[17:58:56 UTC] [INFO] Loaded widget configuration | Context: {"available_widget_types":18,"sidebar_count":4}
+[17:58:56 UTC] [INFO] Processing sidebars from import data | Context: {"sidebar_count_in_data":4}
+[17:58:56 UTC] [INFO] Processing sidebar: sidebar-1 | Context: {"sidebar_name":"Main Sidebar","widget_count":11,"availability":"available"}
+[17:58:56 UTC] [INFO] Processing widget: block-2 | Context: {"widget_type":"block","instance_id":"2","sidebar_id":"sidebar-1"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: block | Context: {"widget_type":"block","instance_count":7,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: block-7 | Context: {"widget_type":"block","new_instance_id":"block-7","sidebar_id":"sidebar-1","widget_title":"No Title"}
+[17:58:56 UTC] [INFO] Processing widget: block-3 | Context: {"widget_type":"block","instance_id":"3","sidebar_id":"sidebar-1"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: block | Context: {"widget_type":"block","instance_count":8,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: block-8 | Context: {"widget_type":"block","new_instance_id":"block-8","sidebar_id":"sidebar-1","widget_title":"No Title"}
+[17:58:56 UTC] [INFO] Processing widget: block-4 | Context: {"widget_type":"block","instance_id":"4","sidebar_id":"sidebar-1"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: block | Context: {"widget_type":"block","instance_count":9,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: block-9 | Context: {"widget_type":"block","new_instance_id":"block-9","sidebar_id":"sidebar-1","widget_title":"No Title"}
+[17:58:56 UTC] [INFO] Processing widget: block-5 | Context: {"widget_type":"block","instance_id":"5","sidebar_id":"sidebar-1"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: block | Context: {"widget_type":"block","instance_count":10,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: block-10 | Context: {"widget_type":"block","new_instance_id":"block-10","sidebar_id":"sidebar-1","widget_title":"No Title"}
+[17:58:56 UTC] [INFO] Processing widget: block-6 | Context: {"widget_type":"block","instance_id":"6","sidebar_id":"sidebar-1"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: block | Context: {"widget_type":"block","instance_count":11,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: block-11 | Context: {"widget_type":"block","new_instance_id":"block-11","sidebar_id":"sidebar-1","widget_title":"No Title"}
+[17:58:56 UTC] [INFO] Processing widget: search-1 | Context: {"widget_type":"search","instance_id":"1","sidebar_id":"sidebar-1"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: search | Context: {"widget_type":"search","instance_count":2,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: search-1 | Context: {"widget_type":"search","new_instance_id":"search-1","sidebar_id":"sidebar-1","widget_title":"No Title"}
+[17:58:56 UTC] [INFO] Processing widget: recent-posts-1 | Context: {"widget_type":"recent-posts","instance_id":"1","sidebar_id":"sidebar-1"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: recent-posts | Context: {"widget_type":"recent-posts","instance_count":2,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: recent-posts-1 | Context: {"widget_type":"recent-posts","new_instance_id":"recent-posts-1","sidebar_id":"sidebar-1","widget_title":"No Title"}
+[17:58:56 UTC] [INFO] Processing widget: recent-comments-1 | Context: {"widget_type":"recent-comments","instance_id":"1","sidebar_id":"sidebar-1"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: recent-comments | Context: {"widget_type":"recent-comments","instance_count":2,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: recent-comments-1 | Context: {"widget_type":"recent-comments","new_instance_id":"recent-comments-1","sidebar_id":"sidebar-1","widget_title":"No Title"}
+[17:58:56 UTC] [INFO] Processing widget: archives-1 | Context: {"widget_type":"archives","instance_id":"1","sidebar_id":"sidebar-1"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: archives | Context: {"widget_type":"archives","instance_count":2,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: archives-1 | Context: {"widget_type":"archives","new_instance_id":"archives-1","sidebar_id":"sidebar-1","widget_title":"No Title"}
+[17:58:56 UTC] [INFO] Processing widget: categories-1 | Context: {"widget_type":"categories","instance_id":"1","sidebar_id":"sidebar-1"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: categories | Context: {"widget_type":"categories","instance_count":3,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: categories-2 | Context: {"widget_type":"categories","new_instance_id":"categories-2","sidebar_id":"sidebar-1","widget_title":"No Title"}
+[17:58:56 UTC] [INFO] Processing widget: meta-1 | Context: {"widget_type":"meta","instance_id":"1","sidebar_id":"sidebar-1"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: meta | Context: {"widget_type":"meta","instance_count":2,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: meta-1 | Context: {"widget_type":"meta","new_instance_id":"meta-1","sidebar_id":"sidebar-1","widget_title":"No Title"}
+[17:58:56 UTC] [INFO] Processing sidebar: footer-widget-1 | Context: {"sidebar_name":"Footer Builder Widget 1","widget_count":1,"availability":"available"}
+[17:58:56 UTC] [INFO] Processing widget: text-1 | Context: {"widget_type":"text","instance_id":"1","sidebar_id":"footer-widget-1"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: text | Context: {"widget_type":"text","instance_count":3,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: text-2 | Context: {"widget_type":"text","new_instance_id":"text-2","sidebar_id":"footer-widget-1","widget_title":"About"}
+[17:58:56 UTC] [INFO] Processing sidebar: footer-widget-2 | Context: {"sidebar_name":"Footer Builder Widget 2","widget_count":1,"availability":"available"}
+[17:58:56 UTC] [INFO] Processing widget: nav_menu-1 | Context: {"widget_type":"nav_menu","instance_id":"1","sidebar_id":"footer-widget-2"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: nav_menu | Context: {"widget_type":"nav_menu","instance_count":2,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: nav_menu-1 | Context: {"widget_type":"nav_menu","new_instance_id":"nav_menu-1","sidebar_id":"footer-widget-2","widget_title":"Services"}
+[17:58:56 UTC] [INFO] Processing sidebar: footer-widget-3 | Context: {"sidebar_name":"Footer Builder Widget 3","widget_count":2,"availability":"available"}
+[17:58:56 UTC] [INFO] Processing widget: text-2 | Context: {"widget_type":"text","instance_id":"2","sidebar_id":"footer-widget-3"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: text | Context: {"widget_type":"text","instance_count":4,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: text-3 | Context: {"widget_type":"text","new_instance_id":"text-3","sidebar_id":"footer-widget-3","widget_title":"Contact"}
+[17:58:56 UTC] [INFO] Processing widget: nav_menu-2 | Context: {"widget_type":"nav_menu","instance_id":"2","sidebar_id":"footer-widget-3"}
+[17:58:56 UTC] [INFO] Widget data formatted and saved: nav_menu | Context: {"widget_type":"nav_menu","instance_count":3,"update_result":true}
+[17:58:56 UTC] [SUCCESS] Widget imported successfully: nav_menu-2 | Context: {"widget_type":"nav_menu","new_instance_id":"nav_menu-2","sidebar_id":"footer-widget-3","widget_title":"No Title"}
+[17:58:56 UTC] [INFO] Widget import process completed | Context: {"total_sidebars_processed":4,"successful_imports":15,"warnings":0,"errors":0,"total_widgets_processed":15}
+[17:58:56 UTC] [INFO] Retrieving current sidebars and widgets
+[17:58:56 UTC] [INFO] Backing up old widgets data | Context: {"sidebars_count":10}
+[17:58:56 UTC] [SUCCESS] Widgets import completed successfully
+[17:58:56 UTC] [SUCCESS] Widget Imported!
+[17:58:57 UTC] [INFO] Image subsizes deferral enabled for import
+[17:58:58 UTC] [INFO] ---
+
+[17:58:58 UTC] [INFO] Setting site data: site-colors
+[17:58:59 UTC] [INFO] Image subsizes deferral enabled for import
+[17:59:00 UTC] [INFO] ---
+
+[17:59:00 UTC] [INFO] Setting site data: site-typography
+[17:59:01 UTC] [INFO] Image subsizes deferral enabled for import
+[17:59:04 UTC] [INFO] Gutenberg batch processing started
+[17:59:02 UTC] [INFO] ---
+
+[17:59:02 UTC] [INFO] Starting import end process
+[17:59:02 UTC] [INFO] Finalizing import process
+[17:59:02 UTC] [INFO] Setting permalink structure to post name
+[17:59:02 UTC] [INFO] Executing import complete actions
+[17:59:02 UTC] [INFO] Batch processing started
+[17:59:02 UTC] [INFO] Batch processing queue created | Context: {"total_classes":11,"attachment_count":56,"has_images":true}
+[17:59:03 UTC] [INFO] Batch processing queue dispatched to background
+[17:59:03 UTC] [INFO] Batch Process Started..
+[17:59:03 UTC] [INFO] Starter Templates - Importing Images for Blog name 'PARROQUIA San Pedro y San Pablo SAN JOSÉ VILLA NUEVA' (1)
+[17:59:04 UTC] [SUCCESS] Import completed successfully!
+[17:59:04 UTC] [INFO] Gutenberg posts retrieved for processing | Context: {"post_count":10,"post_types":"page, post, wp_block, wp_template, wp_navigation, wp_template_part, wp_global_styles, sc_form, spectra-popup, suredonation_cmpgn, suredonation_form, sfwd-courses, sfwd-lessons, sfwd-topic, sfwd-quiz, sfwd-certificates, sfwd-assignment"}
+[17:59:04 UTC] [INFO] Processing Gutenberg post | Context: {"post_id":1059}
+[17:59:04 UTC] [INFO] Updating post content (first pass) | Context: {"post_id":1059}
+[17:59:04 UTC] [INFO] Starting link extraction and replacement process
+[17:59:04 UTC] [INFO] Links discovered in content | Context: {"total_links":0}
+[17:59:04 UTC] [INFO] No links found in content, skipping replacement
+[17:59:04 UTC] [INFO] Updating post content (second pass with link replacements) | Context: {"post_id":1059}
+[17:59:04 UTC] [SUCCESS] Successfully completed processing Gutenberg post | Context: {"post_id":1059}
+[17:59:04 UTC] [INFO] Processing Gutenberg post | Context: {"post_id":1067}
+[17:59:04 UTC] [INFO] Updating post content (first pass) | Context: {"post_id":1067}
+[17:59:04 UTC] [INFO] Starting link extraction and replacement process
+[17:59:04 UTC] [INFO] Links discovered in content | Context: {"total_links":1}
+[17:59:04 UTC] [INFO] Downloading images through ST_Image_Importer | Context: {"image_count":1}
+[17:59:04 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/bg-03-free-img.jpg
+[17:59:04 UTC] [INFO] Image already exists in media library (ID: 92), skipping download
+[17:59:04 UTC] [INFO] Starting link replacements in content | Context: {"replacements_count":1}
+[17:59:04 UTC] [SUCCESS] Link replacement process completed | Context: {"total_replacements":1}
+[17:59:04 UTC] [INFO] Updating post content (second pass with link replacements) | Context: {"post_id":1067}
+[17:59:04 UTC] [SUCCESS] Successfully completed processing Gutenberg post | Context: {"post_id":1067}
+[17:59:04 UTC] [INFO] Processing Gutenberg post | Context: {"post_id":1214}
+[17:59:04 UTC] [INFO] Updating post content (first pass) | Context: {"post_id":1214}
+[17:59:04 UTC] [INFO] Starting link extraction and replacement process
+[17:59:04 UTC] [INFO] Links discovered in content | Context: {"total_links":0}
+[17:59:04 UTC] [INFO] No links found in content, skipping replacement
+[17:59:04 UTC] [INFO] Updating post content (second pass with link replacements) | Context: {"post_id":1214}
+[17:59:04 UTC] [SUCCESS] Successfully completed processing Gutenberg post | Context: {"post_id":1214}
+[17:59:04 UTC] [INFO] Processing Gutenberg post | Context: {"post_id":2488}
+[17:59:04 UTC] [INFO] Updating post content (first pass) | Context: {"post_id":2488}
+[17:59:04 UTC] [INFO] Starting link extraction and replacement process
+[17:59:04 UTC] [INFO] Links discovered in content | Context: {"total_links":0}
+[17:59:04 UTC] [INFO] No links found in content, skipping replacement
+[17:59:04 UTC] [INFO] Updating post content (second pass with link replacements) | Context: {"post_id":2488}
+[17:59:04 UTC] [SUCCESS] Successfully completed processing Gutenberg post | Context: {"post_id":2488}
+[17:59:04 UTC] [INFO] Processing Gutenberg post | Context: {"post_id":968}
+[17:59:04 UTC] [INFO] Updating post content (first pass) | Context: {"post_id":968}
+[17:59:05 UTC] [INFO] Starting link extraction and replacement process
+[17:59:05 UTC] [INFO] Links discovered in content | Context: {"total_links":2}
+[17:59:05 UTC] [INFO] Downloading images through ST_Image_Importer | Context: {"image_count":2}
+[17:59:05 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2022/07/bg-08-free-img.jpg
+[17:59:05 UTC] [INFO] Image already exists in media library (ID: 1493), skipping download
+[17:59:05 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/bg-03-free-img.jpg
+[17:59:05 UTC] [INFO] Image already exists in media library (ID: 92), skipping download
+[17:59:05 UTC] [INFO] Starting link replacements in content | Context: {"replacements_count":2}
+[17:59:05 UTC] [SUCCESS] Link replacement process completed | Context: {"total_replacements":2}
+[17:59:05 UTC] [INFO] Updating post content (second pass with link replacements) | Context: {"post_id":968}
+[17:59:05 UTC] [SUCCESS] Successfully completed processing Gutenberg post | Context: {"post_id":968}
+[17:59:05 UTC] [INFO] Processing Gutenberg post | Context: {"post_id":1058}
+[17:59:05 UTC] [INFO] Updating post content (first pass) | Context: {"post_id":1058}
+[17:59:05 UTC] [INFO] Starting link extraction and replacement process
+[17:59:05 UTC] [INFO] Links discovered in content | Context: {"total_links":1}
+[17:59:05 UTC] [INFO] Downloading images through ST_Image_Importer | Context: {"image_count":1}
+[17:59:05 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/bg-10-free-img.jpg
+[17:59:05 UTC] [INFO] Image already exists in media library (ID: 103), skipping download
+[17:59:05 UTC] [INFO] Starting link replacements in content | Context: {"replacements_count":1}
+[17:59:05 UTC] [SUCCESS] Link replacement process completed | Context: {"total_replacements":1}
+[17:59:05 UTC] [INFO] Updating post content (second pass with link replacements) | Context: {"post_id":1058}
+[17:59:05 UTC] [SUCCESS] Successfully completed processing Gutenberg post | Context: {"post_id":1058}
+[17:59:05 UTC] [INFO] Processing Gutenberg post | Context: {"post_id":962}
+[17:59:05 UTC] [INFO] Updating post content (first pass) | Context: {"post_id":962}
+[17:59:05 UTC] [INFO] Starting link extraction and replacement process
+[17:59:05 UTC] [INFO] Links discovered in content | Context: {"total_links":1}
+[17:59:05 UTC] [INFO] Downloading images through ST_Image_Importer | Context: {"image_count":1}
+[17:59:05 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/bg-03-free-img.jpg
+[17:59:05 UTC] [INFO] Image already exists in media library (ID: 92), skipping download
+[17:59:05 UTC] [INFO] Starting link replacements in content | Context: {"replacements_count":1}
+[17:59:05 UTC] [SUCCESS] Link replacement process completed | Context: {"total_replacements":1}
+[17:59:05 UTC] [INFO] Updating post content (second pass with link replacements) | Context: {"post_id":962}
+[17:59:06 UTC] [SUCCESS] Successfully completed processing Gutenberg post | Context: {"post_id":962}
+[17:59:06 UTC] [INFO] Processing Gutenberg post | Context: {"post_id":964}
+[17:59:06 UTC] [INFO] Updating post content (first pass) | Context: {"post_id":964}
+[17:59:06 UTC] [INFO] Starting link extraction and replacement process
+[17:59:06 UTC] [INFO] Links discovered in content | Context: {"total_links":4}
+[17:59:06 UTC] [INFO] Downloading images through ST_Image_Importer | Context: {"image_count":4}
+[17:59:06 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/bg-04-free-img.jpg
+[17:59:06 UTC] [INFO] Image already exists in media library (ID: 93), skipping download
+[17:59:06 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/bg-03-free-img.jpg
+[17:59:06 UTC] [INFO] Image already exists in media library (ID: 92), skipping download
+[17:59:06 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/img-04-free-img.jpg
+[17:59:06 UTC] [INFO] Image already exists in media library (ID: 100), skipping download
+[17:59:06 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2020/01/sn-man-jumping.jpg
+[17:59:06 UTC] [INFO] Image already exists in media library (ID: 954), skipping download
+[17:59:06 UTC] [INFO] Starting link replacements in content | Context: {"replacements_count":4}
+[17:59:06 UTC] [SUCCESS] Link replacement process completed | Context: {"total_replacements":4}
+[17:59:06 UTC] [INFO] Updating post content (second pass with link replacements) | Context: {"post_id":964}
+[17:59:06 UTC] [SUCCESS] Successfully completed processing Gutenberg post | Context: {"post_id":964}
+[17:59:06 UTC] [INFO] Processing Gutenberg post | Context: {"post_id":966}
+[17:59:06 UTC] [INFO] Updating post content (first pass) | Context: {"post_id":966}
+[17:59:06 UTC] [INFO] Starting link extraction and replacement process
+[17:59:06 UTC] [INFO] Links discovered in content | Context: {"total_links":6}
+[17:59:06 UTC] [INFO] Downloading images through ST_Image_Importer | Context: {"image_count":6}
+[17:59:06 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2019/01/bg-05-free-img.jpg
+[17:59:06 UTC] [INFO] Image already exists in media library (ID: 368), skipping download
+[17:59:06 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/bg-03-free-img.jpg
+[17:59:06 UTC] [INFO] Image already exists in media library (ID: 92), skipping download
+[17:59:06 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2019/01/img-06-free-img.jpg
+[17:59:06 UTC] [INFO] Image already exists in media library (ID: 369), skipping download
+[17:59:06 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2019/01/img-07-free-img.jpg
+[17:59:06 UTC] [INFO] Image already exists in media library (ID: 370), skipping download
+[17:59:06 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2019/01/img-08-free-img.jpg
+[17:59:06 UTC] [INFO] Image already exists in media library (ID: 371), skipping download
+[17:59:06 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2019/01/img-09-free-img.jpg
+[17:59:06 UTC] [INFO] Image already exists in media library (ID: 372), skipping download
+[17:59:06 UTC] [INFO] Starting link replacements in content | Context: {"replacements_count":6}
+[17:59:06 UTC] [SUCCESS] Link replacement process completed | Context: {"total_replacements":6}
+[17:59:06 UTC] [INFO] Updating post content (second pass with link replacements) | Context: {"post_id":966}
+[17:59:07 UTC] [SUCCESS] Successfully completed processing Gutenberg post | Context: {"post_id":966}
+[17:59:07 UTC] [INFO] Processing Gutenberg post | Context: {"post_id":960}
+[17:59:07 UTC] [INFO] Updating post content (first pass) | Context: {"post_id":960}
+[17:59:07 UTC] [INFO] Starting link extraction and replacement process
+[17:59:07 UTC] [INFO] Links discovered in content | Context: {"total_links":5}
+[17:59:07 UTC] [INFO] Downloading images through ST_Image_Importer | Context: {"image_count":5}
+[17:59:07 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/bg-02-free-img.jpg
+[17:59:07 UTC] [INFO] Image already exists in media library (ID: 91), skipping download
+[17:59:07 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/bg-09-free-img.jpg
+[17:59:07 UTC] [INFO] Image already exists in media library (ID: 102), skipping download
+[17:59:07 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/img-01-free-img.jpg
+[17:59:07 UTC] [INFO] Image already exists in media library (ID: 97), skipping download
+[17:59:07 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/img-02-free-img.jpg
+[17:59:07 UTC] [INFO] Image already exists in media library (ID: 98), skipping download
+[17:59:07 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/img-03-free-img.jpg
+[17:59:07 UTC] [INFO] Image already exists in media library (ID: 99), skipping download
+[17:59:07 UTC] [INFO] Starting link replacements in content | Context: {"replacements_count":5}
+[17:59:07 UTC] [SUCCESS] Link replacement process completed | Context: {"total_replacements":5}
+[17:59:07 UTC] [INFO] Updating post content (second pass with link replacements) | Context: {"post_id":960}
+[17:59:07 UTC] [SUCCESS] Successfully completed processing Gutenberg post | Context: {"post_id":960}
+[17:59:07 UTC] [SUCCESS] Gutenberg batch processing completed successfully | Context: {"posts_processed":10}
+[17:59:07 UTC] [INFO] Elementor batch processing started
+[17:59:07 UTC] [INFO] Elementor posts retrieved for processing | Context: {"post_count":10,"post_types":"page, post, wp_block, wp_template, wp_navigation, wp_template_part, wp_global_styles, sc_form"}
+[17:59:07 UTC] [INFO] Processing Elementor post | Context: {"post_id":1214}
+[17:59:07 UTC] [INFO] Skipping post - not an Elementor page or missing data | Context: {"post_id":1214,"has_version":false,"has_data":false}
+[17:59:07 UTC] [INFO] Processing Elementor post | Context: {"post_id":2488}
+[17:59:07 UTC] [INFO] Skipping post - not an Elementor page or missing data | Context: {"post_id":2488,"has_version":false,"has_data":false}
+[17:59:07 UTC] [INFO] Processing Elementor post | Context: {"post_id":1059}
+[17:59:07 UTC] [INFO] Skipping post - not an Elementor page or missing data | Context: {"post_id":1059,"has_version":false,"has_data":false}
+[17:59:07 UTC] [INFO] Processing Elementor post | Context: {"post_id":1067}
+[17:59:07 UTC] [INFO] Skipping post - not an Elementor page or missing data | Context: {"post_id":1067,"has_version":false,"has_data":false}
+[17:59:07 UTC] [INFO] Processing Elementor post | Context: {"post_id":968}
+[17:59:07 UTC] [INFO] Skipping post - not an Elementor page or missing data | Context: {"post_id":968,"has_version":false,"has_data":false}
+[17:59:07 UTC] [INFO] Processing Elementor post | Context: {"post_id":1058}
+[17:59:07 UTC] [INFO] Skipping post - not an Elementor page or missing data | Context: {"post_id":1058,"has_version":false,"has_data":false}
+[17:59:07 UTC] [INFO] Processing Elementor post | Context: {"post_id":962}
+[17:59:07 UTC] [INFO] Skipping post - not an Elementor page or missing data | Context: {"post_id":962,"has_version":false,"has_data":false}
+[17:59:07 UTC] [INFO] Processing Elementor post | Context: {"post_id":964}
+[17:59:07 UTC] [INFO] Skipping post - not an Elementor page or missing data | Context: {"post_id":964,"has_version":false,"has_data":false}
+[17:59:07 UTC] [INFO] Processing Elementor post | Context: {"post_id":966}
+[17:59:07 UTC] [INFO] Skipping post - not an Elementor page or missing data | Context: {"post_id":966,"has_version":false,"has_data":false}
+[17:59:07 UTC] [INFO] Processing Elementor post | Context: {"post_id":960}
+[17:59:07 UTC] [INFO] Skipping post - not an Elementor page or missing data | Context: {"post_id":960,"has_version":false,"has_data":false}
+[17:59:07 UTC] [SUCCESS] Elementor batch processing completed successfully | Context: {"posts_processed":10}
+[17:59:07 UTC] [INFO] Misc batch processing started
+[17:59:07 UTC] [INFO] Misc batch processing skipped (not AI template)
+[17:59:07 UTC] [INFO] Customizer image download batch processing started
+[17:59:07 UTC] [INFO] Starting customizer image processing | Context: {"customizer_options_count":2278}
+[17:59:07 UTC] [INFO] Processing customizer image | Context: {"original_url":"https:\/\/websitedemos.net\/sierra-nature-09\/wp-content\/uploads\/sites\/1618\/2018\/12\/sierra_nature_logo.svg"}
+[17:59:07 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/12/sierra_nature_logo.svg
+[17:59:07 UTC] [INFO] Image already exists in media library (ID: 124), skipping download
+[17:59:07 UTC] [SUCCESS] Customizer image processed successfully | Context: {"original_url":"https:\/\/websitedemos.net\/sierra-nature-09\/wp-content\/uploads\/sites\/1618\/2018\/12\/sierra_nature_logo.svg","downloaded_url":"http:\/\/localhost\/iglesia\/wp-content\/uploads\/sierra_nature_logo.svg","image_data":{"id":"124","url":"http:\/\/localhost\/iglesia\/wp-content\/uploads\/sierra_nature_logo.svg"}}
+[17:59:07 UTC] [INFO] Processing customizer image | Context: {"original_url":"https:\/\/websitedemos.net\/sierra-nature-09\/wp-content\/uploads\/sites\/1618\/2018\/11\/bg-10-free-img.jpg"}
+[17:59:07 UTC] [INFO] Starting image import for URL: https://websitedemos.net/sierra-nature-09/wp-content/uploads/sites/1618/2018/11/bg-10-free-img.jpg
+[17:59:07 UTC] [INFO] Image already exists in media library (ID: 103), skipping download
+[17:59:07 UTC] [SUCCESS] Customizer image processed successfully | Context: {"original_url":"https:\/\/websitedemos.net\/sierra-nature-09\/wp-content\/uploads\/sites\/1618\/2018\/11\/bg-10-free-img.jpg","downloaded_url":"http:\/\/localhost\/iglesia\/wp-content\/uploads\/bg-10-free-img.jpg","image_data":{"id":"103","url":"http:\/\/localhost\/iglesia\/wp-content\/uploads\/bg-10-free-img.jpg"}}
+[17:59:07 UTC] [SUCCESS] Customizer image download completed | Context: {"options_processed":2278,"images_processed_successfully":2,"images_failed":0,"total_images_attempted":2}
+[17:59:07 UTC] [SUCCESS] Customizer batch import method completed
+[17:59:07 UTC] [INFO] Starting CE image metadata processing | Context: {"total_attachments":56,"offset":10,"chunk_size":10}
+[17:59:07 UTC] [INFO] Processing CE image batch | Context: {"batch_size":10,"offset":10}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":100,"file":"img-04-free-img.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":101,"file":"img-05-free-img.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":102,"file":"bg-09-free-img.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":103,"file":"bg-10-free-img.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":351,"file":"sierra_nature_logo_color.png"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":368,"file":"bg-05-free-img.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":369,"file":"img-06-free-img.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":370,"file":"img-07-free-img.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":371,"file":"img-08-free-img.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":372,"file":"img-09-free-img.jpg"}
+[17:59:07 UTC] [SUCCESS] CE image batch processing completed | Context: {"successful":10,"errors":0,"new_offset":20}
+[17:59:07 UTC] [INFO] Starting CE image metadata processing | Context: {"total_attachments":56,"offset":20,"chunk_size":10}
+[17:59:07 UTC] [INFO] Processing CE image batch | Context: {"batch_size":10,"offset":20}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":954,"file":"sn-man-jumping.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":1493,"file":"bg-08-free-img-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":1548,"file":"demo-screenshot.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2444,"file":"default.png"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2445,"file":"bg-02-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2446,"file":"bg-02-free-img-300x169-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2447,"file":"bg-02-free-img-1024x576-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2448,"file":"bg-09-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2449,"file":"bg-09-free-img-300x169-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2450,"file":"bg-09-free-img-1024x576-1.jpg"}
+[17:59:07 UTC] [SUCCESS] CE image batch processing completed | Context: {"successful":10,"errors":0,"new_offset":30}
+[17:59:07 UTC] [INFO] Starting CE image metadata processing | Context: {"total_attachments":56,"offset":30,"chunk_size":10}
+[17:59:07 UTC] [INFO] Processing CE image batch | Context: {"batch_size":10,"offset":30}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2451,"file":"img-01-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2452,"file":"img-01-free-img-219x300-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2453,"file":"img-02-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2454,"file":"img-02-free-img-219x300-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2455,"file":"img-03-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2456,"file":"img-03-free-img-219x300-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2459,"file":"bg-03-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2460,"file":"bg-03-free-img-300x169-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2462,"file":"bg-03-free-img-1024x576-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2464,"file":"bg-04-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [SUCCESS] CE image batch processing completed | Context: {"successful":10,"errors":0,"new_offset":40}
+[17:59:07 UTC] [INFO] Starting CE image metadata processing | Context: {"total_attachments":56,"offset":40,"chunk_size":10}
+[17:59:07 UTC] [INFO] Processing CE image batch | Context: {"batch_size":10,"offset":40}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2465,"file":"bg-04-free-img-300x169-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2466,"file":"bg-04-free-img-1024x576-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2469,"file":"bg-05-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2470,"file":"bg-05-free-img-300x169-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2471,"file":"bg-05-free-img-1024x576-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2472,"file":"img-06-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2473,"file":"img-06-free-img-300x203-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2474,"file":"img-07-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2475,"file":"img-07-free-img-300x203-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2476,"file":"img-08-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [SUCCESS] CE image batch processing completed | Context: {"successful":10,"errors":0,"new_offset":50}
+[17:59:07 UTC] [INFO] Starting CE image metadata processing | Context: {"total_attachments":56,"offset":50,"chunk_size":10}
+[17:59:07 UTC] [INFO] Processing CE image batch | Context: {"batch_size":6,"offset":50}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2477,"file":"img-08-free-img-300x203-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2478,"file":"img-09-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2479,"file":"img-09-free-img-300x203-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2482,"file":"bg-08-free-img-150x150-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2483,"file":"bg-08-free-img-300x169-1.jpg"}
+[17:59:07 UTC] [INFO] Generating attachment metadata | Context: {"attachment_id":2484,"file":"bg-08-free-img-1024x576-1.jpg"}
+[17:59:07 UTC] [SUCCESS] CE image batch processing completed | Context: {"successful":6,"errors":0,"new_offset":60}
+[17:59:07 UTC] [INFO] Starting CE image metadata processing | Context: {"total_attachments":56,"offset":60,"chunk_size":10}
+[17:59:07 UTC] [INFO] Processing CE image batch | Context: {"batch_size":0,"offset":60}
+[17:59:07 UTC] [SUCCESS] CE image batch processing completed | Context: {"successful":0,"errors":0,"new_offset":70}
+[17:59:07 UTC] [INFO] ---- Processing Images from Widgets -----
+[17:59:07 UTC] [INFO] ---- Processing Contact Form Mapping from Text Widgets -----
+[17:59:07 UTC] [INFO] ---- Processing batch process for Customizer start ----
+[17:59:07 UTC] [INFO] Starting image import for URL: http://localhost/iglesia/wp-content/uploads/sierra_nature_logo.svg
+[17:59:07 UTC] [WARNING] Invalid image URL provided: http://localhost/iglesia/wp-content/uploads/sierra_nature_logo.svg
+[17:59:07 UTC] [INFO] Starting image import for URL: http://localhost/iglesia/wp-content/uploads/bg-10-free-img.jpg
+[17:59:07 UTC] [WARNING] Invalid image URL provided: http://localhost/iglesia/wp-content/uploads/bg-10-free-img.jpg
+[17:59:08 UTC] [INFO] ---- Processing batch process for Customizer done ----
+[17:59:09 UTC] [INFO] Import process completed. Cleaning up log file option.
