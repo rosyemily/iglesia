@@ -12,6 +12,7 @@
 namespace SureCookie\Inc\Modules\ReConsent;
 
 use SureCookie\Inc\Traits\GetInstance;
+use SureCookie\Inc\Traits\Shortcode as Shortcode_Trait;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit; // Exit if accessed directly.
@@ -24,6 +25,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Shortcode {
 	use GetInstance;
+	use Shortcode_Trait;
 
 	/**
 	 * Constructor.
@@ -31,7 +33,16 @@ class Shortcode {
 	 * @since 0.0.1
 	 */
 	private function __construct() {
-		add_shortcode( 'surecookie_reconsent_button', [ $this, 'render' ] );
+		$tags = [ 'surecookie_reconsent_button' => 'button' ];
+
+		// A page adopted by the WPConsent migration keeps that plugin's withdraw
+		// control, which has no handler once WPConsent is deactivated. Modules boot
+		// at init:999, after plugins claim their tags, so a free tag means it is gone.
+		if ( ! shortcode_exists( 'wpconsent_preferences_button' ) ) {
+			$tags['wpconsent_preferences_button'] = 'button';
+		}
+
+		$this->register_shortcodes( $tags );
 	}
 
 	/**
@@ -41,7 +52,7 @@ class Shortcode {
 	 * @return string Rendered HTML.
 	 * @since 0.0.1
 	 */
-	public function render( $atts ): string {
+	public function render_button( $atts ): string {
 		$atts = shortcode_atts(
 			[
 				'label' => '',
@@ -65,9 +76,9 @@ class Shortcode {
 			return '';
 		}
 
-		$label = ! empty( $atts['label'] )
-			? sanitize_text_field( $atts['label'] )
-			: Helper::translated_reconsent_label();
+		// Test after sanitizing: a tag-only label sanitizes to '', and a blank one renders a nameless button.
+		$label = sanitize_text_field( $atts['label'] ?? '' );
+		$label = Helper::is_blank( $label ) ? Helper::translated_reconsent_label() : $label;
 
 		$extra_class = ! empty( $atts['class'] )
 			? ' ' . implode( ' ', array_map( 'sanitize_html_class', explode( ' ', $atts['class'] ) ) )

@@ -2,77 +2,36 @@
    SureCookie Shared Styles - Consolidated CSS for both Frontend and Admin Areas
 ========================================================================== */
 
-/* Global Font CSS */
+/*
+ * Figtree variable (self-hosted subset: Latin + Latin Extended).
+ *
+ * Upstream: https://fonts.google.com/specimen/Figtree
+ * License:  SIL Open Font License 1.1 (see ../font/Figtree/LICENSE-Figtree.txt).
+ *
+ * Bundled rather than fetched from Google Fonts so the banner does not leak
+ * visitor IPs to the Google CDN before consent. One variable face per
+ * unicode-range replaces seven static cuts (#1432); the axis floor is 300, so
+ * 100 and 200 clamp to 300 exactly as the old blocks did by pointing at Light.
+ *
+ * Registered under a private family name: a face named plain `Figtree` loads
+ * after a site's own Figtree and replaces it on the whole page.
+ */
 @font-face {
-	font-family: Figtree;
+	font-family: "SureCookie Figtree";
 	font-style: normal;
-	font-weight: 100;
+	font-weight: 300 900;
 	font-display: swap;
-	src: url("../font/Figtree/Figtree-Light.woff2") format("woff2");
+	src: url("../font/Figtree/figtree-latin.woff2") format("woff2");
+	unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
 @font-face {
-	font-family: Figtree;
+	font-family: "SureCookie Figtree";
 	font-style: normal;
-	font-weight: 200;
+	font-weight: 300 900;
 	font-display: swap;
-	src: url("../font/Figtree/Figtree-Light.woff2") format("woff2");
-}
-
-@font-face {
-	font-family: Figtree;
-	font-style: normal;
-	font-weight: 300;
-	font-display: swap;
-	src: url("../font/Figtree/Figtree-Light.woff2") format("woff2");
-}
-
-@font-face {
-	font-family: Figtree;
-	font-style: normal;
-	font-weight: 400;
-	font-display: swap;
-	src: url("../font/Figtree/Figtree-Regular.woff2") format("woff2");
-}
-
-@font-face {
-	font-family: Figtree;
-	font-style: normal;
-	font-weight: 500;
-	font-display: swap;
-	src: url("../font/Figtree/Figtree-Medium.woff2") format("woff2");
-}
-
-@font-face {
-	font-family: Figtree;
-	font-style: normal;
-	font-weight: 600;
-	font-display: swap;
-	src: url("../font/Figtree/Figtree-SemiBold.woff2") format("woff2");
-}
-
-@font-face {
-	font-family: Figtree;
-	font-style: normal;
-	font-weight: 700;
-	font-display: swap;
-	src: url("../font/Figtree/Figtree-Bold.woff2") format("woff2");
-}
-
-@font-face {
-	font-family: Figtree;
-	font-style: normal;
-	font-weight: 800;
-	font-display: swap;
-	src: url("../font/Figtree/Figtree-ExtraBold.woff2") format("woff2");
-}
-
-@font-face {
-	font-family: Figtree;
-	font-style: normal;
-	font-weight: 900;
-	font-display: swap;
-	src: url("../font/Figtree/Figtree-Black.woff2") format("woff2");
+	src: url("../font/Figtree/figtree-latin-ext.woff2") format("woff2");
+	unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
 .surecookie-styles,
@@ -80,8 +39,8 @@
 #surecookie-admin-root,
 #surecookie-admin-root *,
 #surecookie-public-root,
-#surecookie-public-root * {
-	font-family: Figtree, sans-serif !important;
+#surecookie-preferences-root,
+:is(#surecookie-public-root, #surecookie-preferences-root) * {
 	box-sizing: border-box;
 	letter-spacing: normal;
 	word-spacing: normal;
@@ -89,23 +48,23 @@
 }
 
 /* Global Focus Styling for Accessibility */
-#surecookie-public-root .surecookie-preferences-modal .surecookie-btn-outline:focus-visible,
-#surecookie-public-root .surecookie-preferences-modal .surecookie-btn-primary:focus-visible,
-#surecookie-public-root .surecookie-preferences-modal .surecookie-modal-close-btn:focus-visible,
-#surecookie-public-root button:focus-visible,
-#surecookie-public-root a:focus-visible,
-#surecookie-public-root input:focus-visible {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-btn-outline:focus-visible,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-btn-primary:focus-visible,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-modal-close-btn:focus-visible,
+:is(#surecookie-public-root, #surecookie-preferences-root) button:focus-visible,
+:is(#surecookie-public-root, #surecookie-preferences-root) a:focus-visible,
+:is(#surecookie-public-root, #surecookie-preferences-root) input:focus-visible {
 	outline: 2px solid var(--surecookie-banner-primary-color, #2563eb);
 	box-shadow: none;
 }
 /* Category trigger + cookie table toggle - use box-shadow so the ring follows border-radius */
-#surecookie-public-root .surecookie-preferences-modal button.surecookie-category-trigger:focus-visible,
-#surecookie-public-root .surecookie-preferences-modal button.surecookie-cookie-table-toggle:focus-visible {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal button.surecookie-category-trigger:focus-visible,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal button.surecookie-cookie-table-toggle:focus-visible {
 	outline: none;
 	box-shadow: 0 0 0 2px var(--surecookie-banner-primary-color, #2563eb);
 }
 /* Toggle switch pill - ring must follow the pill shape, not form a box */
-#surecookie-public-root .surecookie-preferences-modal .surecookie-toggle-btn:focus-visible {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-toggle-btn:focus-visible {
 	outline: none;
 	box-shadow:
 		0 0 0 2px #fff,
@@ -128,10 +87,10 @@
 }
 .surecookie-styles button:focus,
 #surecookie-admin-root button:focus,
-#surecookie-public-root button:focus,
+:is(#surecookie-public-root, #surecookie-preferences-root) button:focus,
 .surecookie-styles button:focus:not(:focus-visible),
 #surecookie-admin-root button:focus:not(:focus-visible),
-#surecookie-public-root button:focus:not(:focus-visible) {
+:is(#surecookie-public-root, #surecookie-preferences-root) button:focus:not(:focus-visible) {
 	outline: none;
 }
 
@@ -218,7 +177,7 @@
 /* ==========================================================================
    Cookie Banner Styles
 ========================================================================== */
-#surecookie-public-root {
+:is(#surecookie-public-root, #surecookie-preferences-root) {
 	all: initial;
 	display: block;
 	position: relative;
@@ -233,7 +192,7 @@
 
 /* Admin preview: the values above outrank every drawer, so stay below Force
    UI's z-50 drawer context. */
-#surecookie-public-root.surecookie-preview-admin {
+:is(#surecookie-public-root, #surecookie-preferences-root).surecookie-preview-admin {
 	--surecookie-z-overlay: 20;
 	--surecookie-z-banner: 30;
 	--surecookie-z-modal: 40;
@@ -241,7 +200,7 @@
 
 /* Full-screen dim behind the banner (opt-in). Sits just below the banner so
    the banner stays interactive while the rest of the page is blocked. */
-#surecookie-public-root .surecookie-banner-overlay {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-overlay {
 	position: fixed;
 	inset: 0;
 	background-color: var(--surecookie-banner-overlay-color, rgba(0, 0, 0, 0.6));
@@ -251,8 +210,8 @@
 }
 
 /* Banner Position Styles */
-#surecookie-public-root .surecookie-banner-position-top,
-#surecookie-public-root .surecookie-banner-position-bottom {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-top,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-bottom {
 	position: fixed;
 	left: 0;
 	right: 0;
@@ -260,39 +219,39 @@
 	pointer-events: auto;
 	z-index: var(--surecookie-z-banner);
 }
-#surecookie-public-root .surecookie-banner-position-top {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-top {
 	top: 0;
 }
-#surecookie-public-root .surecookie-banner-position-bottom {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-bottom {
 	bottom: 0;
 }
 
-#surecookie-public-root .surecookie-banner-position-box-base {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-box-base {
 	position: fixed;
 	max-width: 90vw;
 	pointer-events: auto;
 	z-index: var(--surecookie-z-banner);
 	outline-color: var(--surecookie-banner-primary-color, #2563eb);
 }
-#surecookie-public-root .surecookie-banner-position-top-left {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-top-left {
 	top: 20px;
 	left: 20px;
 }
-#surecookie-public-root .surecookie-banner-position-top-right {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-top-right {
 	top: 20px;
 	right: 20px;
 }
-#surecookie-public-root .surecookie-banner-position-bottom-left {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-bottom-left {
 	bottom: 20px;
 	left: 20px;
 }
-#surecookie-public-root .surecookie-banner-position-bottom-right {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-bottom-right {
 	bottom: 20px;
 	right: 20px;
 }
 
-#surecookie-public-root .surecookie-banner-position-bottom-center,
-#surecookie-public-root .surecookie-banner-position-middle {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-bottom-center,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-middle {
 	position: fixed;
 	max-width: 90vw;
 	pointer-events: auto;
@@ -300,14 +259,14 @@
 }
 /* Centering uses margin:auto instead of transform so slide animations
    (which set transform) don't override the centering and cause a jerk. */
-#surecookie-public-root .surecookie-banner-position-bottom-center {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-bottom-center {
 	bottom: 20px;
 	left: 0;
 	right: 0;
 	margin-inline: auto;
 	width: fit-content;
 }
-#surecookie-public-root .surecookie-banner-position-middle {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-position-middle {
 	inset: 0;
 	margin: auto;
 	width: fit-content;
@@ -354,8 +313,11 @@
 	display: block;
 	flex-shrink: 0;
 }
+/* Deliberately left unscoped, unlike the container-scoped rules around it: at
+   one class of specificity a site owner's own .surecookie-banner-logo rule
+   still wins, which is the whole point of offering the height as a setting. */
 .surecookie-banner-logo {
-	height: 24px;
+	height: var(--surecookie-banner-logo-height, 24px);
 	width: auto;
 	margin-bottom: 20px;
 	display: block;
@@ -404,9 +366,22 @@
 .surecookie-modal-description {
 	overflow-wrap: anywhere;
 }
+/*
+ * Typography is pinned on the paragraphs, not just the wrapper: the admin
+ * preview renders inside wp-admin, whose own `p` rule (13px/1.5, margin 1em 0)
+ * otherwise wins over the inherited 14px/1.6 and made the preview disagree with
+ * the live banner. Inheriting also stops any host theme restyling it.
+ */
 .surecookie-banner-description p,
 .surecookie-modal-description p {
-	margin-bottom: 0;
+	font-size: inherit;
+	line-height: inherit;
+	margin: 0;
+}
+/* Zeroing the margin above would otherwise run two paragraphs together. */
+.surecookie-banner-description p + p,
+.surecookie-modal-description p + p {
+	margin-top: 0.75em;
 }
 
 /*
@@ -486,7 +461,7 @@
 }
 
 /* Button Base Styles */
-#surecookie-public-root .surecookie-btn-base {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-btn-base {
 	padding: 8px 16px;
 	border-radius: 4px;
 	cursor: pointer;
@@ -507,15 +482,15 @@
 }
 
 /* Accessible focus indicator for banner buttons */
-#surecookie-public-root .surecookie-btn-base:focus-visible {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-btn-base:focus-visible {
 	outline: 2px solid var(--surecookie-banner-primary-color, #2563eb);
 	outline-offset: 2px;
 }
 
-#surecookie-public-root .surecookie-btn-transparent {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-btn-transparent {
 	background-color: transparent;
 }
-#surecookie-public-root .surecookie-btn-with-border {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-btn-with-border {
 	border: 1px solid;
 }
 .surecookie-btn-font-semibold {
@@ -523,52 +498,52 @@
 }
 
 /* Button background colors */
-#surecookie-public-root .surecookie-accept-btn,
-#surecookie-public-root .surecookie-accept-all-btn {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-accept-btn,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-accept-all-btn {
 	background-color: var(--surecookie-banner-primary-color, #2563eb);
-	color: #fff;
+	color: var(--surecookie-banner-primary-text-color, #fff);
 }
 
 /* Decline button uses the secondary palette role. Falls back to primary so
    existing palettes that did not define a separate decline color keep
    their previous appearance. */
-#surecookie-public-root .surecookie-decline-btn {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-decline-btn {
 	background-color: var(--surecookie-banner-secondary-color, var(--surecookie-banner-primary-color, #2563eb));
-	color: #fff;
+	color: var(--surecookie-banner-secondary-text-color, #fff);
 }
 
 /* Button hover styles - accept/accept-all darken via primary-hover. */
-#surecookie-public-root .surecookie-accept-btn:hover,
-#surecookie-public-root .surecookie-accept-all-btn:hover,
-#surecookie-public-root .surecookie-btn-primary:hover {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-accept-btn:hover,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-accept-all-btn:hover,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-btn-primary:hover {
 	background-color: var(--surecookie-banner-primary-hover-color, #1d4ed8);
 	border-color: var(--surecookie-banner-primary-hover-color, #1d4ed8);
 }
 
 /* Decline hover: subtle darken via filter so we don't need a separate
    secondary-hover variable. */
-#surecookie-public-root .surecookie-decline-btn:hover {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-decline-btn:hover {
 	filter: brightness(0.92);
 }
 
-#surecookie-public-root .surecookie-preferences-btn {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-btn {
 	background-color: transparent;
 	border: 1px solid currentcolor;
 }
-#surecookie-public-root .surecookie-preferences-btn:hover {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-btn:hover {
 	opacity: 0.8;
 }
 
 /* Preferences button always carries a primary-colored border so the button
    is discoverable on both light and dark banners. Both the public root and
    the preview root are listed because the rule needs to fire in both. */
-#surecookie-public-root .surecookie-preferences-btn,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-btn,
 .surecookie-preview-root-container .surecookie-preferences-btn {
 	border: 1px solid var(--surecookie-banner-primary-color, #2563eb);
 }
 
 /* On dark banners use the accent colour instead of the white text colour */
-#surecookie-public-root .surecookie-banner[data-dark-mode="true"] .surecookie-preferences-btn {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner[data-dark-mode="true"] .surecookie-preferences-btn {
 	border-color: var(--surecookie-banner-primary-color, #2563eb);
 }
 
@@ -585,7 +560,7 @@
 .surecookie-public-banner[data-banner="true"] {
 	box-sizing: border-box;
 }
-#surecookie-public-root .surecookie-public-banner-wrapper {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-public-banner-wrapper {
 	position: absolute;
 	width: 0;
 	height: 0;
@@ -616,7 +591,7 @@
 /* ==========================================================================
    Preferences Modal Styles
 ========================================================================== */
-#surecookie-public-root .surecookie-modal-backdrop {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-modal-backdrop {
 	position: fixed;
 	top: 0;
 	left: 0;
@@ -629,7 +604,7 @@
 	animation: surecookieFadeIn 0.2s ease-out;
 	pointer-events: auto;
 }
-#surecookie-public-root .surecookie-modal-wrapper {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-modal-wrapper {
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -842,6 +817,12 @@
 .surecookie-preferences-modal .surecookie-categories-scroll::-webkit-scrollbar {
 	display: none;
 }
+.surecookie-preferences-modal .surecookie-gpc-notice {
+	margin: 0 0 12px;
+	font-size: 13px;
+	line-height: 1.5;
+	opacity: 0.85;
+}
 .surecookie-preferences-modal .surecookie-categories-list {
 	padding: 0;
 	display: flex;
@@ -913,7 +894,8 @@
 	flex-shrink: 0;
 	padding: 0;
 }
-.surecookie-preferences-modal .surecookie-toggle-btn:disabled {
+.surecookie-preferences-modal .surecookie-toggle-btn:disabled,
+.surecookie-preferences-modal .surecookie-toggle-btn[aria-disabled="true"] {
 	cursor: not-allowed;
 }
 .surecookie-preferences-modal .surecookie-toggle-knob {
@@ -959,7 +941,7 @@
 	border: none;
 	background: none;
 }
-#surecookie-public-root .surecookie-cookie-table th,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-cookie-table th,
 .surecookie-modal-branding-content span:last-child {
 	font-weight: 600;
 }
@@ -1003,6 +985,21 @@
 .surecookie-preferences-modal .surecookie-btn-outline-secondary {
 	border: 1px solid var(--surecookie-banner-primary-color);
 }
+
+/* These two carry no hover of their own above, so a theme's global
+   `button:hover` was the only hover declaration and won: Elementor kits set
+   white on white and flattened the radius, and both buttons vanished (#1385).
+   Restating the idle appearance at the ID specificity the banner buttons
+   already use is what no theme selector can outrank. */
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-btn-outline:hover,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-btn-outline:active,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-btn-outline-secondary:hover,
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-btn-outline-secondary:active {
+	background-color: transparent;
+	border: 1px solid var(--surecookie-banner-primary-color);
+	border-radius: 8px;
+	color: var(--surecookie-banner-text-color, #374151);
+}
 .surecookie-preferences-modal .surecookie-btn-primary {
 	min-width: 136px;
 	height: 40px;
@@ -1015,17 +1012,12 @@
 	transition: all 0.2s;
 	white-space: nowrap;
 	background-color: var(--surecookie-banner-primary-color);
-	color: #fff;
+	color: var(--surecookie-banner-primary-text-color, #fff);
 	text-transform: none;
 	letter-spacing: 0;
 }
 .surecookie-preferences-modal .surecookie-btn-primary:hover {
 	background-color: var(--surecookie-banner-primary-hover-color);
-}
-.surecookie-preferences-modal .surecookie-btn-sm {
-	height: 32px;
-	padding: 0 12px;
-	font-size: 13px;
 }
 .surecookie-modal-footer-branding {
 	/* Border + container text derive from the banner text color so the
@@ -1056,18 +1048,30 @@
 /* Branding content wrapper - keeps the three branding elements together on
    the right. Uses the banner text color (muted) so the "Powered by SureCookie"
    line reads as branding, not as a CTA, regardless of the active palette. */
-.surecookie-modal-branding-content {
+.surecookie-preferences-modal .surecookie-modal-branding-content {
 	display: flex;
 	align-items: center;
 	gap: 4px;
+	/* Same resets as the legal links beside it: the modal is a body child, so a
+	   theme's generic `a` rule still reaches both, and only one of them being
+	   insulated left the footer row mismatched. */
+	padding: 0;
+	border: 0;
+	margin: 0;
+	background: none;
+	box-shadow: none;
 	color: var(--surecookie-banner-text-color, #6b7280);
+	font: inherit;
 	opacity: 0.75;
+	text-decoration: none;
+	text-transform: none;
 }
-.surecookie-modal-branding-content:hover {
+.surecookie-preferences-modal .surecookie-modal-branding-content:hover {
 	opacity: 1;
 }
 
-/* Cookie policy page link in preferences modal footer */
+/* Cookie policy link substituted into the modal DESCRIPTION by the
+   {cookie_policy_link} token - not the footer. */
 .surecookie-modal-policy-link {
 	color: var(--surecookie-banner-primary-color);
 	text-decoration: none;
@@ -1075,6 +1079,70 @@
 }
 .surecookie-modal-policy-link:hover {
 	text-decoration: underline;
+}
+
+/* Legal links in the preferences-modal footer, opposite the branding. They sit
+   inside the consent UI because the overlay makes the rest of the page inert,
+   so a footer imprint is unreachable while the prompt is up (#1244).
+   Everything is reset against generic theme anchor styles: the modal is a body
+   child, so a theme's `a { }` rule still reaches it. */
+.surecookie-preferences-modal .surecookie-policy-links {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px 6px;
+	/* Pins the links left and keeps the branding at the far right, without the
+	   footer having to switch justification on whether branding is rendered. */
+	margin-right: auto;
+	padding: 0;
+	color: inherit;
+	font: inherit;
+}
+.surecookie-preferences-modal .surecookie-policy-links .surecookie-policy-link {
+	padding: 0;
+	border: 0;
+	margin: 0;
+	background: none;
+	box-shadow: none;
+	color: inherit;
+	font: inherit;
+	opacity: 0.75;
+	text-decoration: none;
+	text-transform: none;
+}
+.surecookie-preferences-modal .surecookie-policy-links .surecookie-policy-link:hover,
+.surecookie-preferences-modal .surecookie-policy-links .surecookie-policy-link:focus-visible {
+	color: inherit;
+	opacity: 1;
+	text-decoration: underline;
+}
+.surecookie-preferences-modal .surecookie-policy-link-sep {
+	opacity: 0.5;
+}
+
+/* Who receives the data in this category, and the third countries it reaches. */
+.surecookie-preferences-modal .surecookie-category-disclosure {
+	margin: 8px 0 0;
+	font-size: 13px;
+	line-height: 1.6;
+	color: var(--surecookie-banner-text-color);
+	opacity: 0.85;
+}
+.surecookie-preferences-modal .surecookie-category-disclosure > div {
+	margin-bottom: 4px;
+}
+.surecookie-preferences-modal .surecookie-category-disclosure dt,
+.surecookie-preferences-modal .surecookie-category-disclosure dd {
+	display: inline;
+	margin: 0;
+}
+.surecookie-preferences-modal .surecookie-category-disclosure dt {
+	font-weight: 600;
+}
+/* Generated rather than part of the msgid, so a locale can restyle the
+   punctuation without the string itself carrying it. */
+.surecookie-preferences-modal .surecookie-category-disclosure dt::after {
+	content: ": ";
 }
 
 /* Skeleton loading placeholders for category cards */
@@ -1119,7 +1187,7 @@
 }
 
 /* Cookie Table Toggle Styles */
-#surecookie-public-root .surecookie-preferences-modal .surecookie-cookie-table-toggle {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-cookie-table-toggle {
 	display: flex;
 	align-items: center;
 	gap: 2px;
@@ -1135,26 +1203,26 @@
 	border-radius: 4px;
 	box-shadow: none;
 }
-#surecookie-public-root .surecookie-preferences-modal .surecookie-cookie-table-toggle:hover {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-cookie-table-toggle:hover {
 	opacity: 0.7;
 }
-#surecookie-public-root .surecookie-preferences-modal .surecookie-cookie-table-label {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-cookie-table-label {
 	font-size: 13px;
 	font-weight: 600;
 	color: var(--surecookie-banner-text-color);
 	opacity: 0.9;
 }
-#surecookie-public-root .surecookie-preferences-modal .surecookie-table-chevron {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-table-chevron {
 	display: flex;
 	align-items: center;
 	transition: transform 0.2s ease;
 	opacity: 0.6;
 	color: var(--surecookie-banner-text-color);
 }
-#surecookie-public-root .surecookie-preferences-modal .surecookie-table-chevron.expanded {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-table-chevron.expanded {
 	transform: rotate(90deg);
 }
-#surecookie-public-root .surecookie-preferences-modal .surecookie-cookie-table-wrapper {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-cookie-table-wrapper {
 	margin-top: 8px;
 }
 
@@ -1166,7 +1234,6 @@
 	width: 100%;
 	max-width: 100%;
 	border: 0;
-	font-family: Figtree, sans-serif;
 }
 /*
  * WordPress responsive embeds (.wp-has-aspect-ratio) reserve their height with a
@@ -1214,13 +1281,37 @@
 	text-transform: none;
 	letter-spacing: normal;
 }
-/* Rich-text (Jodit) content inside the placeholder description. */
-.surecookie-placeholder.surecookie-placeholder .surecookie-placeholder-text p {
+/* Rich-text (Jodit) content inside the placeholder description. wp_kses_post, not
+   the toolbar, is the element ceiling, and the overlay sits on an arbitrary theme -
+   so strip theme chrome off every descendant, never the author's own formatting
+   (font-weight/style/decoration are deliberately absent). */
+.surecookie-placeholder.surecookie-placeholder .surecookie-placeholder-admin-hint {
+	display: block;
+	margin-top: 8px;
+	font-size: 12px;
+	line-height: 1.5;
+	opacity: 0.75;
+}
+.surecookie-placeholder.surecookie-placeholder .surecookie-placeholder-text * {
 	margin: 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	box-shadow: none;
 	color: inherit;
 	font-size: inherit;
 	line-height: inherit;
+	text-align: inherit;
+	list-style-position: inside;
 }
+/* An <hr> is nothing but the border the reset above just removed. */
+.surecookie-placeholder.surecookie-placeholder .surecookie-placeholder-text hr {
+	border-top: 1px solid;
+	opacity: 0.3;
+}
+/* Both selectors: the child one spaces blockquote/heading/list/pre now that their
+   margins are gone, the descendant one keeps paragraphs inside a wrapper spaced. */
+.surecookie-placeholder.surecookie-placeholder .surecookie-placeholder-text > *:not(:last-child),
 .surecookie-placeholder.surecookie-placeholder .surecookie-placeholder-text p:not(:last-child) {
 	margin-bottom: 8px;
 }
@@ -1236,14 +1327,13 @@
 }
 .surecookie-placeholder.surecookie-placeholder button.surecookie-placeholder-button {
 	background-color: var(--surecookie-banner-primary-color, #2563eb);
-	color: #fff;
+	color: var(--surecookie-banner-primary-text-color, #fff);
 	border: none;
 	padding: 8px 16px;
 	border-radius: 4px;
 	cursor: pointer;
 	font-size: 14px;
 	font-weight: 500;
-	font-family: Figtree, sans-serif;
 	transition: background-color 0.2s ease;
 	box-shadow: none;
 	text-decoration: none;
@@ -1274,6 +1364,12 @@
 	display: none;
 	z-index: 1;
 }
+/* The admin's own fallback image is a service logo, not a video still, so it is
+   shown whole. `scale-down` rather than `contain`: the box is the embed's size,
+   and `contain` would blow a small logo up to fill it. */
+.surecookie-placeholder.surecookie-placeholder .surecookie-placeholder-image-fallback {
+	object-fit: scale-down;
+}
 .surecookie-placeholder.surecookie-pending .surecookie-placeholder-image {
 	display: block;
 }
@@ -1300,7 +1396,7 @@
 /* Responsive styles */
 @media (max-width: 768px) {
 	/* Small horizontal gutter so the rounded modal isn't flush with the screen edge. */
-	#surecookie-public-root .surecookie-modal-wrapper {
+	:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-modal-wrapper {
 		padding: 16px 8px;
 	}
 	.surecookie-preferences-modal {
@@ -1311,6 +1407,23 @@
 	.surecookie-preferences-modal .surecookie-modal-footer {
 		padding: 10px;
 		justify-content: space-between;
+	}
+	/* The three labels are translated, so the row's width is locale-dependent and
+	   no breakpoint can be right for every language: wrap instead, and let each
+	   line's items share its width so a wrapped action still reads as a button. */
+	.surecookie-preferences-modal .surecookie-modal-footer,
+	.surecookie-preferences-modal .surecookie-footer-actions {
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+	.surecookie-preferences-modal .surecookie-footer-actions,
+	.surecookie-preferences-modal .surecookie-modal-footer > button {
+		flex: 1 1 auto;
+	}
+	.surecookie-preferences-modal .surecookie-modal-footer button {
+		height: 32px;
+		font-size: 13px;
+		min-width: 0;
 	}
 
 	/* Box / popup banners keep their rounded corners on mobile. */
@@ -1345,28 +1458,16 @@
 	}
 }
 
-/* Stack preference-modal footer buttons vertically on very small screens. */
-@media (max-width: 320px) {
-	.surecookie-preferences-modal .surecookie-modal-footer,
-	.surecookie-preferences-modal .surecookie-footer-actions {
-		flex-direction: column;
-		align-items: stretch;
-	}
-	.surecookie-preferences-modal .surecookie-btn-outline,
-	.surecookie-preferences-modal .surecookie-btn-primary {
-		width: 100%;
-		min-width: 0;
-	}
-}
-
 /* ==========================================================================
    Accessibility Styles
 ========================================================================== */
 
-/* Screen-reader-only utility - visually hidden but announced by screen readers */
+/* Screen-reader-only utility - visually hidden but announced by screen readers.
+   The -1px margin keeps its box inside <body>: rendered last, it would add 1px of scroll overflow. */
 .surecookie-sr-only {
 	clip-path: inset(50%);
 	height: 1px;
+	margin: -1px;
 	overflow: hidden;
 	position: absolute;
 	white-space: nowrap;
@@ -1374,18 +1475,19 @@
 }
 
 /* Category accordion trigger - button reset so it inherits container layout */
-#surecookie-public-root .surecookie-preferences-modal button.surecookie-category-trigger {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal button.surecookie-category-trigger {
 	background: none;
 	border: none;
 	padding: 0;
 	font: inherit;
 	color: inherit;
 	text-align: left;
+	justify-content: flex-start;
 	width: 100%;
 	box-shadow: none;
 }
 
-#surecookie-public-root .surecookie-preferences-modal .surecookie-modal-close-btn:focus-visible {
+:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-modal-close-btn:focus-visible {
 	opacity: 1;
 }
 
@@ -1401,8 +1503,8 @@
 	}
 
 	/* Disable modal animations */
-	#surecookie-public-root .surecookie-modal-backdrop,
-	#surecookie-public-root .surecookie-banner-overlay,
+	:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-modal-backdrop,
+	:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner-overlay,
 	.surecookie-preferences-modal {
 		animation: none;
 	}
@@ -1411,7 +1513,7 @@
 	.surecookie-preferences-modal .surecookie-toggle-knob,
 	.surecookie-preferences-modal .surecookie-toggle-btn,
 	.surecookie-preferences-modal .surecookie-expand-icon,
-	#surecookie-public-root .surecookie-preferences-modal .surecookie-table-chevron,
+	:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-preferences-modal .surecookie-table-chevron,
 	.surecookie-preferences-modal .surecookie-modal-close-btn {
 		transition: none;
 	}
@@ -1428,14 +1530,14 @@
 ========================================================================== */
 @media (forced-colors: active) {
 	/* Ensure banner and modal buttons have visible borders */
-	#surecookie-public-root .surecookie-btn-base,
+	:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-btn-base,
 	.surecookie-preferences-modal .surecookie-btn-outline,
 	.surecookie-preferences-modal .surecookie-btn-primary {
 		border: 1px solid buttontext;
 	}
 
 	/* Ensure focus indicators use system colors */
-	#surecookie-public-root .surecookie-btn-base:focus-visible,
+	:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-btn-base:focus-visible,
 	.surecookie-preferences-modal .surecookie-btn-outline:focus-visible,
 	.surecookie-preferences-modal .surecookie-btn-primary:focus-visible,
 	.surecookie-preferences-modal .surecookie-modal-close-btn:focus-visible {
@@ -1450,7 +1552,7 @@
 
 	/* Ensure modal and banner have visible boundaries */
 	.surecookie-preferences-modal,
-	#surecookie-public-root .surecookie-banner {
+	:is(#surecookie-public-root, #surecookie-preferences-root) .surecookie-banner {
 		border: 1px solid canvastext;
 	}
 }

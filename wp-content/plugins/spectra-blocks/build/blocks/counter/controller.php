@@ -27,8 +27,6 @@ $progress_color            = $attributes['progressColor'] ?? '';
 $progress_background_color = $attributes['progressBackgroundColor'] ?? '';
 $progress_size             = $attributes['progressSize'] ?? '';
 $progress_stroke_width     = $attributes['progressStrokeWidth'] ?? '';
-$bar_height                = $attributes['barHeight'] ?? '';
-$bar_border_radius         = isset( $attributes['barBorderRadius'] ) ? $attributes['barBorderRadius'] . 'px' : null;
 $prefix_color              = $attributes['prefixColor'] ?? '';
 $suffix_color              = $attributes['suffixColor'] ?? '';
 $prefix_right_margin       = $attributes['prefixRightMargin'] ?? '';
@@ -56,18 +54,28 @@ $config = array(
 
 // Add progress-specific CSS variables for circular and bar styles.
 if ( 'circular' === $counter_style || 'bar' === $counter_style ) {
-	$config[] = array(
-		'key'        => 'progressColor',
-		'css_var'    => '--spectra-counter-progress-color',
-		'class_name' => 'spectra-counter-progress-color',
-		'value'      => $progress_color ? $progress_color : '#007cba',
-	);
-	$config[] = array(
-		'key'        => 'progressBackgroundColor',
-		'css_var'    => '--spectra-counter-progress-bg-color',
-		'class_name' => 'spectra-counter-progress-bg-color',
-		'value'      => $progress_background_color ? $progress_background_color : '#e0e0e0',
-	);
+	/*
+	 * `progressColor` and `progressBackgroundColor` stood here and were painted
+	 * inline. Both are per-device (responsive-controls) now, so
+	 * `ResponsiveAttributeCSS` emits each custom property per band on this block
+	 * instead — the same move, and for the same reason, as `barHeight` below.
+	 *
+	 * They had to leave the inline path on BOTH blocks at once. This block
+	 * publishes them as context to `counter-child-progress-bar`, which painted
+	 * them inline too; either inline declaration would have outranked every band
+	 * and pinned the base value at all widths.
+	 *
+	 * The classes go with them and are not missed —
+	 * `spectra-counter-progress-color` and `spectra-counter-progress-bg-color`
+	 * appear in no selector.
+	 *
+	 * Both defaults survive as `var()` fallbacks that already match what this
+	 * branch applied: `#007cba` / `#e0e0e0` on the circular `stroke` rules in
+	 * this block's `style.scss`, and `#4a90e2` / `#e6e6e6` on the bar rules in
+	 * the child's. The circular SVG also carries `stroke` PRESENTATION
+	 * attributes from the child's `view.php`; those sit below every CSS rule in
+	 * the cascade, so the bands still win over them.
+	 */
 
 	if ( 'circular' === $counter_style ) {
 		$config[] = array(
@@ -84,24 +92,23 @@ if ( 'circular' === $counter_style || 'bar' === $counter_style ) {
 		);
 	}
 
-	if ( 'bar' === $counter_style ) {
-		$config[] = array(
-			'key'        => 'barHeight',
-			'css_var'    => '--spectra-counter-bar-height',
-			'class_name' => 'spectra-counter-bar-height',
-			'value'      => $bar_height ? $bar_height : '32px', // Default applied only when used.
-		);
-
-		// Only add border radius if it's set.
-		if ( null !== $bar_border_radius ) {
-			$config[] = array(
-				'key'        => 'barBorderRadius',
-				'css_var'    => '--spectra-counter-bar-border-radius',
-				'class_name' => 'spectra-counter-bar-border-radius',
-				'value'      => $bar_border_radius,
-			);
-		}
-	}
+	/*
+	 * The `'bar' === $counter_style` branch that stood here painted `barHeight`
+	 * and `barBorderRadius` inline. Both are per-device (responsive-controls)
+	 * now, on this block AND on `counter-child-progress-bar`, which paints the
+	 * same two custom properties. They had to move off the inline path together:
+	 * an inline value here outranks the child's band rules, so banding only the
+	 * child would have left the desktop height applying at every width.
+	 *
+	 * `ResponsiveAttributeCSS` emits both per band instead, and legacy content
+	 * that stored them only on the root attribute is bridged onto the base layer
+	 * by `backward_compatibility_block_attributes()`.
+	 *
+	 * The classes go with them and are not missed — `spectra-counter-bar-height`
+	 * and `spectra-counter-bar-border-radius` appear in no selector. The bar's
+	 * SCSS reads the variables directly, with `32px` / `4px` fallbacks that match
+	 * the defaults this branch used to apply.
+	 */
 }
 
 // Add prefix/suffix colors if set.

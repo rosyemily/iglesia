@@ -20,18 +20,18 @@ if ( $is_void_tag ) {
 	printf(
 		'<%1$s %2$s />',
 		esc_attr( $html_tag ),
-		wp_kses_data( $wrapper_attributes )
+		spectra_blocks_esc_attributes( $wrapper_attributes )
 	);
 	return;
 }
 ?>
 <<?php echo esc_attr( $html_tag ); ?>
-	<?php echo wp_kses_data( $wrapper_attributes ); ?>
-	<?php echo wp_kses_data( $link_attributes ); ?>
+	<?php echo spectra_blocks_esc_attributes( $wrapper_attributes ); ?>
+	<?php echo spectra_blocks_esc_attributes( $link_attributes ); ?>
 >
 	<?php
 		// Render the background video element if needed.
-		Renderer::background_video( $background );
+		Renderer::background_video( $background, Renderer::video_on_every_band( $attributes ) );
 
 		// Define allowed SVG tags and attributes for shape dividers.
 		$svg_kses_args = array(

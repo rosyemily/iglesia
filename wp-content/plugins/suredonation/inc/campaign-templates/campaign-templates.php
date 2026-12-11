@@ -200,6 +200,7 @@ class Campaign_Templates {
 		$blocks = [
 			'<!-- wp:suredonation/input ' . wp_json_encode(
 				[
+					'block_id'    => Helper::generate_block_id(),
 					'label'       => __( 'Full Name', 'suredonation' ),
 					'required'    => true,
 					'placeholder' => __( 'Enter your full name', 'suredonation' ),
@@ -209,6 +210,7 @@ class Campaign_Templates {
 			) . ' /-->',
 			'<!-- wp:suredonation/email ' . wp_json_encode(
 				[
+					'block_id'    => Helper::generate_block_id(),
 					'label'       => __( 'Email Address', 'suredonation' ),
 					'required'    => true,
 					'placeholder' => __( 'Enter your email', 'suredonation' ),
@@ -218,6 +220,7 @@ class Campaign_Templates {
 			) . ' /-->',
 			'<!-- wp:suredonation/donation-amount ' . wp_json_encode(
 				[
+					'block_id'   => Helper::generate_block_id(),
 					'label'      => $amount_label,
 					'required'   => true,
 					'choiceType' => 'radio',
@@ -228,7 +231,14 @@ class Campaign_Templates {
 			) . ' /-->',
 			'<!-- wp:suredonation/payment ' . wp_json_encode(
 				[
+					'block_id'            => Helper::generate_block_id(),
 					'gateway'             => 'stripe',
+					// Serialized explicitly for the same reason block_id is:
+					// parse_blocks() applies no block.json defaults, and that
+					// default stays ['stripe'] so saved forms keep their
+					// behavior. Without this a template form silently offers
+					// Stripe only, while the default form offers both.
+					'paymentMethods'      => [ 'stripe', 'paypal' ],
 					'paymentType'         => 'one-time',
 					'amountType'          => 'variable',
 					'minimumAmount'       => 0,
@@ -239,6 +249,7 @@ class Campaign_Templates {
 			) . ' /-->',
 			'<!-- wp:suredonation/donate-button ' . wp_json_encode(
 				[
+					'block_id'   => Helper::generate_block_id(),
 					'buttonText' => $button_text,
 					'slug'       => 'donate-button',
 				]
@@ -246,6 +257,59 @@ class Campaign_Templates {
 		];
 
 		return implode( "\n\n", $blocks );
+	}
+
+	/**
+	 * Build the example story section a template seeds under its description.
+	 *
+	 * Each item renders as a core block: `paragraph`, `heading` (h2) or `list`.
+	 * Text is escaped with esc_html(), which also neutralizes any "-->" so a
+	 * translation cannot close a block delimiter. Unknown types are skipped.
+	 *
+	 * The list is emitted as a bare `<ul>`: core/list only gained the
+	 * `wp-block-list` class in WP 6.6, and on 6.4/6.5 that class fails block
+	 * validation, while 6.6+ migrates the bare markup silently.
+	 *
+	 * @param array<int, array<string, mixed>> $story {
+	 *     Ordered story items.
+	 *
+	 *     @type string   $type  One of `paragraph`, `heading`, `list`.
+	 *     @type string   $text  Paragraph or heading text.
+	 *     @type string[] $items List item texts (for `list`).
+	 * }
+	 * @return string Serialized block markup, or '' when there is nothing to render.
+	 * @since 1.7.3
+	 */
+	public static function build_story_blocks( $story ) {
+		$blocks = [];
+
+		foreach ( $story as $item ) {
+			if ( ! is_array( $item ) ) {
+				continue;
+			}
+
+			$type = $item['type'] ?? '';
+			$text = esc_html( Helper::get_string_value( $item['text'] ?? '' ) );
+
+			if ( 'paragraph' === $type && '' !== $text ) {
+				$blocks[] = "<!-- wp:paragraph -->\n<p>" . $text . "</p>\n<!-- /wp:paragraph -->";
+			} elseif ( 'heading' === $type && '' !== $text ) {
+				$blocks[] = "<!-- wp:heading -->\n<h2 class=\"wp-block-heading\">" . $text . "</h2>\n<!-- /wp:heading -->";
+			} elseif ( 'list' === $type && ! empty( $item['items'] ) && is_array( $item['items'] ) ) {
+				$list_items = [];
+				foreach ( $item['items'] as $list_item ) {
+					$list_item = esc_html( Helper::get_string_value( $list_item ) );
+					if ( '' !== $list_item ) {
+						$list_items[] = "<!-- wp:list-item -->\n<li>" . $list_item . "</li>\n<!-- /wp:list-item -->";
+					}
+				}
+				if ( $list_items ) {
+					$blocks[] = "<!-- wp:list -->\n<ul>" . implode( "\n\n", $list_items ) . "</ul>\n<!-- /wp:list -->";
+				}
+			}
+		}
+
+		return $blocks ? implode( "\n\n", $blocks ) . "\n\n" : '';
 	}
 
 	/**

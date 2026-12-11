@@ -6,6 +6,7 @@
  */
 
 use WPForms\Logger\Log;
+use WPForms\Logger\Redact;
 
 /**
  * Check whether the plugin works in a debug mode.
@@ -41,18 +42,21 @@ function wpforms_debug(): bool {
  * child key (e.g. `'token' => [ 'value' => 'secret' ]`) does not slip through.
  * Empty values are left as they are — redacting them would wrongly suggest that a credential
  * is configured.
+ * The submitted values of sensitive fields, such as Password, are redacted too, by `Redact::redact_sensitive_fields()`.
  *
  * Arrays and objects are copied, never redacted in place, so the caller keeps its own data intact.
  * Objects are traversed through their accessible properties only: a credential kept in a private
  * or protected property is out of reach and is still printed by `print_r()`.
  *
  * @since 2.0.1
+ * @since 2.0.5.3 Added the $form_id parameter.
  *
- * @param mixed $data Data to redact. Arrays and objects are traversed, any other type is returned as it is.
+ * @param mixed $data    Data to redact. Arrays and objects are traversed, any other type is returned as it is.
+ * @param int   $form_id ID of the form the data belongs to, to find the sensitive fields of a raw submission.
  *
  * @return mixed Data with sensitive values replaced by `[redacted]`.
  */
-function wpforms_debug_redact_sensitive_data( $data ) {
+function wpforms_debug_redact_sensitive_data( $data, int $form_id = 0 ) {
 
 	$default_keys = [
 		'password',
@@ -85,6 +89,7 @@ function wpforms_debug_redact_sensitive_data( $data ) {
 
 	// Lowercase the whole list, so that a key given with natural casing still matches.
 	$keys = array_map( 'strtolower', array_filter( $keys, 'is_string' ) );
+	$data = Redact::redact_sensitive_fields( $data, $form_id );
 
 	return wpforms_debug_redact_sensitive_data_value( $data, $keys );
 }
@@ -116,7 +121,8 @@ function wpforms_debug_redact_sensitive_data_value( $value, array $keys, int $de
 
 		foreach ( $value as $key => $item ) {
 			// An empty value is kept as it is: redacting it would suggest that a credential is configured.
-			$redacted[ $key ] = in_array( strtolower( (string) $key ), $keys, true ) && ! empty( $item )
+			// A credential of `0` is still a value.
+			$redacted[ $key ] = in_array( strtolower( (string) $key ), $keys, true ) && ( ! empty( $item ) || $item === '0' )
 				? '[redacted]'
 				: wpforms_debug_redact_sensitive_data_value( $item, $keys, $depth + 1 );
 		}
@@ -162,7 +168,9 @@ function wpforms_debug_data( $data, bool $do_echo = true ) {
 	}
 
 	if ( is_array( $data ) || is_object( $data ) ) {
-		$data = wpforms_debug_redact_sensitive_data( $data );
+		// A dumped `$_POST` names its form, which tells the raw Password fields apart.
+		$form_id = is_array( $data ) && is_array( $data['wpforms'] ?? null ) ? absint( $data['wpforms']['id'] ?? 0 ) : 0;
+		$data    = wpforms_debug_redact_sensitive_data( $data, $form_id );
 
 		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_print_r
 		$data = print_r( $data, true );
@@ -226,21 +234,24 @@ function wpforms_debug_data( $data, bool $do_echo = true ) {
  * Log helper.
  *
  * @since 1.0.0
+ * @since 2.0.4 Added the return value.
  *
  * @param string $title   Title of a log message.
  * @param mixed  $message Content of a log message.
  * @param array  $args    Expected keys: type, form_id, meta, parent, force.
+ *
+ * @return bool True when the record was handed to the logger for the shutdown write, false when it was dropped.
  */
-function wpforms_log( $title = '', $message = '', $args = [] ) { // phpcs:ignore Generic.Metrics.CyclomaticComplexity.TooHigh
+function wpforms_log( $title = '', $message = '', $args = [] ): bool { // phpcs:ignore Generic.Metrics.CyclomaticComplexity.TooHigh
 
 	// Skip if logs disabled in Tools -> Logs.
 	if ( empty( $args['force'] ) && ! wpforms_setting( 'logs-enable' ) ) {
-		return;
+		return false;
 	}
 
 	// Require log title.
 	if ( empty( $title ) ) {
-		return;
+		return false;
 	}
 
 	/**
@@ -267,7 +278,7 @@ function wpforms_log( $title = '', $message = '', $args = [] ) { // phpcs:ignore
 	}
 
 	if ( empty( $types ) ) {
-		return;
+		return false;
 	}
 
 	/**
@@ -281,17 +292,11 @@ function wpforms_log( $title = '', $message = '', $args = [] ) { // phpcs:ignore
 	 */
 	$message = apply_filters( 'wpforms_log_message', $message, $title, $args );
 
-	// Make arrays and objects look nice, keeping credentials out of the stored log message.
-	if ( is_array( $message ) || is_object( $message ) ) {
-		$message = wpforms_debug_redact_sensitive_data( $message );
-		$message = '<pre>' . esc_html( print_r( $message, true ) ) . '</pre>'; // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_print_r
-	}
-
 	// Filter logs types from Tools -> Logs page.
 	$logs_types = wpforms_setting( 'logs-types' );
 
 	if ( $logs_types && empty( array_intersect( $logs_types, $types ) ) ) {
-		return;
+		return false;
 	}
 
 	// Filter user roles from Tools -> Logs page.
@@ -301,20 +306,27 @@ function wpforms_log( $title = '', $message = '', $args = [] ) { // phpcs:ignore
 	$logs_user_roles    = wpforms_setting( 'logs-user-roles' );
 
 	if ( $logs_user_roles && empty( array_intersect( $logs_user_roles, $current_user_roles ) ) ) {
-		return;
+		return false;
 	}
 
 	// Filter logs users from Tools -> Logs page.
 	$logs_users = wpforms_setting( 'logs-users' );
 
 	if ( $logs_users && ! in_array( $current_user_id, $logs_users, true ) ) {
-		return;
+		return false;
+	}
+
+	// Make arrays and objects look nice, keeping credentials out of the stored log message.
+	// It runs after the filters above, since it reads the form of a record they may still drop.
+	if ( is_array( $message ) || is_object( $message ) ) {
+		$message = wpforms_debug_redact_sensitive_data( $message, absint( $args['form_id'] ?? 0 ) );
+		$message = '<pre>' . esc_html( print_r( $message, true ) ) . '</pre>'; // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_print_r
 	}
 
 	$log = wpforms()->obj( 'log' );
 
 	if ( ! $log || ! method_exists( $log, 'add' ) ) {
-		return;
+		return false;
 	}
 
 	// Create log entry.
@@ -326,6 +338,8 @@ function wpforms_log( $title = '', $message = '', $args = [] ) { // phpcs:ignore
 		isset( $args['parent'] ) ? absint( $args['parent'] ) : 0,
 		$current_user_id
 	);
+
+	return true;
 }
 
 /**

@@ -14,6 +14,7 @@
 namespace SureCookie\Inc\Modules\Services;
 
 use SureCookie\Inc\API\Base;
+use SureCookie\Inc\Functions\Cookie_Identity;
 use SureCookie\Inc\Services\KnownServicesService;
 use SureCookie\Inc\Traits\GetInstance;
 use WP_REST_Response;
@@ -39,6 +40,14 @@ class Api extends Base {
 	protected const ROUTE = '/known-services';
 
 	/**
+	 * Recognised-services route. Deliberately not nested under ROUTE: the slug
+	 * route's `[a-z0-9-]+` segment would also match it.
+	 *
+	 * @since 1.5.1
+	 */
+	protected const RECOGNISED_ROUTE = '/recognised-services';
+
+	/**
 	 * Register API routes.
 	 *
 	 * @since 1.3.0
@@ -51,6 +60,16 @@ class Api extends Base {
 			[
 				'methods'             => WP_REST_Server::READABLE,
 				'callback'            => [ $this, 'get_known_services' ],
+				'permission_callback' => [ $this, 'validate_permission' ],
+			]
+		);
+
+		register_rest_route(
+			$this->get_api_namespace(),
+			self::RECOGNISED_ROUTE,
+			[
+				'methods'             => WP_REST_Server::READABLE,
+				'callback'            => [ $this, 'get_recognised_services' ],
 				'permission_callback' => [ $this, 'validate_permission' ],
 			]
 		);
@@ -90,34 +109,61 @@ class Api extends Base {
 				continue;
 			}
 
-			$scripts = array_values( (array) ( $service['patterns']['scripts'] ?? [] ) );
-			$iframes = array_values( (array) ( $service['patterns']['iframes'] ?? [] ) );
-			$cookies = array_values( (array) ( $service['cookies'] ?? [] ) );
+			// Patterns are matchers, not cookies: install() will not add them, so the
+			// library card must not count or list them either, or it promises seven
+			// cookies for Google Analytics and adds five.
+			$cookies = array_values(
+				array_filter(
+					(array) ( $service['cookies'] ?? [] ),
+					static fn( $cookie ): bool => is_array( $cookie )
+						&& ! Cookie_Identity::is_pattern( (string) ( $cookie['name'] ?? '' ) )
+				)
+			);
+			$summary = Services_Source::pattern_summary( $service );
 
-			$services[] = [
-				'slug'        => $slug,
-				'label'       => (string) ( $service['label'] ?? $slug ),
-				'description' => (string) ( $service['description'] ?? '' ),
-				'category'    => (string) ( $service['category'] ?? 'uncategorized' ),
-				'pro'         => ! empty( $service['pro'] ),
-				'cookieCount' => count( $cookies ),
-				'scriptCount' => count( $scripts ),
-				'iframeCount' => count( $iframes ),
-				'blockable'   => $scripts !== [] || $iframes !== [],
-				'cookies'     => $cookies,
-				'resources'   => [
-					'scripts' => $scripts,
-					'iframes' => $iframes,
+			$services[] = array_merge(
+				[
+					'slug'        => $slug,
+					'label'       => (string) ( $service['label'] ?? $slug ),
+					'description' => (string) ( $service['description'] ?? '' ),
+					'category'    => (string) ( $service['category'] ?? 'uncategorized' ),
+					'pro'         => ! empty( $service['pro'] ),
+					'cookieCount' => count( $cookies ),
+					'cookies'     => $cookies,
+					'resources'   => Services_Source::pattern_lists( $service ),
 				],
-			];
+				$summary
+			);
 		}
+
+		$recognised = Recognised_Services::get_instance();
 
 		return new WP_REST_Response(
 			[
-				'services'  => $services,
-				'installed' => array_values( $installed ),
-				'detected'  => $this->detected_slugs( array_keys( $catalog ) ),
+				'services'   => $services,
+				'installed'  => array_values( $installed ),
+				'detected'   => $recognised->slugs(),
+				'recognised' => $recognised->report(),
 			],
+			200
+		);
+	}
+
+	/**
+	 * Services this site is known to load, with their declared state.
+	 *
+	 * Kept apart from the catalog listing because the scanner screen needs only
+	 * this handful of rows, not all 170-odd services and their cookies.
+	 *
+	 * @param \WP_REST_Request<array<string, mixed>> $request Request.
+	 * @since 1.5.1
+	 * @return WP_REST_Response { services:[ {slug,label,category,declared,suppressed} ] }.
+	 */
+	public function get_recognised_services( $request ): WP_REST_Response {
+		unset( $request );
+
+		return new WP_REST_Response(
+			[ 'services' => Recognised_Services::get_instance()->report() ],
 			200
 		);
 	}
@@ -165,20 +211,5 @@ class Api extends Base {
 		$result = Installed_Services::get_instance()->uninstall( $slug );
 
 		return new WP_REST_Response( $result, 200 );
-	}
-
-	/**
-	 * Catalog slugs detected in the most recent scan's resources.
-	 *
-	 * @param array<int, string> $slugs Catalog slugs to test.
-	 * @since 1.3.0
-	 * @return array<int, string>
-	 */
-	private function detected_slugs( array $slugs ): array {
-		$resources = (array) get_option( SURECOOKIE_SCANNED_RESOURCES_OPTION, [] );
-		$matcher   = Service_Matcher::get_instance();
-		$urls      = $matcher->collect_resource_urls( [ $resources ] );
-
-		return array_values( $matcher->match_services( $slugs, $urls ) );
 	}
 }

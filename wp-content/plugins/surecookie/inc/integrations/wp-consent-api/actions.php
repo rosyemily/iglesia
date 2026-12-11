@@ -11,6 +11,7 @@
 
 namespace SureCookie\Inc\Integrations\WpConsentApi;
 
+use SureCookie\Inc\Functions\ConsentState;
 use SureCookie\Inc\Functions\Settings;
 use SureCookie\Inc\Traits\GetInstance;
 
@@ -62,7 +63,7 @@ class Actions {
 		$consent_expiry   = ( ! empty( $consent_duration ) ? absint( $consent_duration ) : 365 ) . ' ' . __( 'days', 'surecookie' );
 
 		wp_add_cookie_info(
-			'surecookie_user_consent',
+			ConsentState::cookie_name(),
 			__( 'SureCookie', 'surecookie' ),
 			'functional',
 			$consent_expiry,
@@ -70,7 +71,7 @@ class Actions {
 		);
 
 		wp_add_cookie_info(
-			'surecookie_session_id',
+			ConsentState::session_cookie_name(),
 			__( 'SureCookie', 'surecookie' ),
 			'functional',
 			__( '1 year', 'surecookie' ),
@@ -84,11 +85,15 @@ class Actions {
 	 * Makes PHP the single source of truth for the SureCookie → WP Consent API
 	 * category mapping. JS reads `window.surecookiePublicSettings.wpConsentCategoryMap`.
 	 *
-	 * @param array<string, mixed> $data Frontend localized data.
-	 * @return array<string, mixed>
+	 * @param mixed $data Expected array<string, mixed> of frontend localized data.
+	 * @return mixed Data with the category map added, or $data untouched.
 	 * @since 0.0.1-beta.1
 	 */
-	public function add_category_map_to_frontend( array $data ): array {
+	public function add_category_map_to_frontend( $data = [] ) {
+		if ( ! is_array( $data ) ) {
+			return $data;
+		}
+
 		$data['wpConsentCategoryMap'] = Consent_Handler::get_full_category_map();
 		return $data;
 	}

@@ -13,6 +13,7 @@ use SureRank\Inc\Frontend\Robots;
 use SureRank\Inc\Meta_Variables\Post;
 use SureRank\Inc\Meta_Variables\Site;
 use SureRank\Inc\Meta_Variables\Term;
+use SureRank\Inc\Meta_Variables\User;
 use SureRank\Inc\ThirdPartyIntegrations\Multilingual\Rewrite_Shim;
 use WP_Post;
 use WP_Query;
@@ -222,6 +223,26 @@ class Helper {
 			}
 		}
 		return (int) get_the_ID();
+	}
+
+	/**
+	 * Get the WooCommerce shop page ID when the shop page is being viewed.
+	 *
+	 * Note that is_shop() is true for any product archive, including sites where
+	 * no shop page is configured, so callers that need the page's own stored
+	 * meta must check the resolved ID rather than is_shop() alone.
+	 *
+	 * @since 1.10.2
+	 * @return int Shop page ID, or 0 when not on the shop page, WooCommerce is
+	 *             inactive, or no shop page is configured.
+	 */
+	public static function get_shop_page_id() {
+		if ( ! function_exists( 'is_shop' ) || ! function_exists( 'wc_get_page_id' ) || ! is_shop() ) {
+			return 0;
+		}
+
+		$shop_page_id = (int) wc_get_page_id( 'shop' );
+		return $shop_page_id > 0 ? $shop_page_id : 0;
 	}
 
 	/**
@@ -833,8 +854,9 @@ class Helper {
 		$post_keys = Post::get_instance()->variables;
 		$site_keys = Site::get_instance()->variables;
 		$term_keys = Term::get_instance()->variables;
+		$user_keys = User::get_instance()->variables;
 
-		return array_keys( array_merge( $post_keys, $site_keys, $term_keys ) );
+		return array_keys( array_merge( $post_keys, $site_keys, $term_keys, $user_keys ) );
 	}
 
 	/**
@@ -846,11 +868,16 @@ class Helper {
 	 * @return string Replacement value.
 	 */
 	private static function get_replacement_value( string $chunk, array $variables, array $dynamic_keys ): string {
+		if ( 0 === strpos( $chunk, 'custom_field.' ) ) {
+			return self::get_custom_field_value( substr( $chunk, strlen( 'custom_field.' ) ), $variables );
+		}
+
 		if ( ! in_array( $chunk, $dynamic_keys, true ) ) {
 			return '';
 		}
 
-		$sources = [ 'post', 'term', 'site' ];
+		// User goes first, matching Variables::get_classes() on the front end.
+		$sources = [ 'user', 'post', 'term', 'site' ];
 		foreach ( $sources as $source ) {
 			$value = self::get_variable_value( $variables, $source, $chunk );
 			if ( '' !== $value ) {
@@ -859,6 +886,33 @@ class Helper {
 		}
 
 		return '';
+	}
+
+	/**
+	 * Resolve a custom field variable for the post or term in the variables,
+	 * the same way Variables::get_key_value() does on the front end.
+	 *
+	 * @param string               $field_name Custom field name without the `custom_field.` prefix.
+	 * @param array<string, mixed> $variables  Available variables.
+	 * @since 1.11.2
+	 * @return string Custom field value or empty string.
+	 */
+	private static function get_custom_field_value( string $field_name, array $variables ): string {
+		$post_id = absint( $variables['post']['ID']['value'] ?? 0 );
+		if ( $post_id ) {
+			$instance = Post::get_instance();
+			$instance->set_post( $post_id );
+		} else {
+			$term_id = absint( $variables['term']['ID']['value'] ?? 0 );
+			if ( ! $term_id ) {
+				return '';
+			}
+			$instance = Term::get_instance();
+			$instance->set_term( $term_id );
+		}
+
+		$value = $instance->get_custom_field( $field_name );
+		return is_scalar( $value ) && $value ? Sanitize::text( (string) $value ) : '';
 	}
 
 	/**

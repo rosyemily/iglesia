@@ -8,10 +8,12 @@
 namespace SureDonation\Inc\Emails;
 
 use SureDonation\Inc\Database\Tables\Donations;
+use SureDonation\Inc\Debug_Log;
 use SureDonation\Inc\FormEditor\Assets;
 use SureDonation\Inc\Helper;
 use SureDonation\Inc\Payments\Offline\Offline_Helper;
 use SureDonation\Inc\Payments\Payment_Helper;
+use WP_Error;
 
 // Exit if accessed directly.
 if ( ! defined( 'ABSPATH' ) ) {
@@ -75,14 +77,25 @@ class Email_Handler {
 
 		if ( '' !== $lock_key ) {
 			set_transient( $lock_key, true, 60 );
+
+			// Companion to the 60-second race lock, kept long enough to answer a
+			// different question: has this donation's email for this event been
+			// attempted at all? The webhook reconciler needs that to decide
+			// whether a donation the frontend already completed still owes the
+			// donor a receipt, and the race lock expires far too soon to say.
+			set_transient( self::sent_marker_key( $event, $donation_id ), true, WEEK_IN_SECONDS );
 		}
 
 		// One lookup covers both the form and the donation timestamp; callers
 		// build their own data array and rarely carry created_at.
 		$needs_form_id   = empty( $form_id );
 		$needs_timestamp = empty( $donation_data['created_at'] );
+		// The submitted form fields live in the donation_data JSON column, which
+		// callers building their own array never carry. Resolved here, once, so
+		// the {form_fields} tag does not re-read the row for every tag pass.
+		$needs_fields = ! isset( $donation_data['fields'] );
 
-		if ( ( $needs_form_id || $needs_timestamp ) && ! empty( $donation_id ) ) {
+		if ( ( $needs_form_id || $needs_timestamp || $needs_fields ) && ! empty( $donation_id ) ) {
 			$donation = Donations::get( $donation_id );
 
 			if ( is_array( $donation ) ) {
@@ -91,6 +104,9 @@ class Email_Handler {
 				}
 				if ( $needs_timestamp && isset( $donation['created_at'] ) && is_string( $donation['created_at'] ) ) {
 					$donation_data['created_at'] = $donation['created_at'];
+				}
+				if ( $needs_fields ) {
+					$donation_data['fields'] = self::extract_stored_fields( $donation );
 				}
 			}
 		}
@@ -110,6 +126,12 @@ class Email_Handler {
 			self::release_send_lock( $lock_key );
 			return;
 		}
+
+		// Counted across the whole run, not per recipient. Clearing the warning
+		// the moment any one email sends would hide a donor receipt that is
+		// still failing behind an admin copy that is not.
+		$attempted = 0;
+		$failed    = 0;
 
 		foreach ( $notifications as $notification ) {
 			if ( empty( $notification['status'] ) ) {
@@ -140,8 +162,19 @@ class Email_Handler {
 			}
 
 			foreach ( $recipients as $recipient ) {
-				self::send_email( $recipient, $notification, $donation_data, $campaign, $donation_id, $event );
+				++$attempted;
+
+				if ( ! self::send_email( $recipient, $notification, $donation_data, $campaign, $donation_id, $event ) ) {
+					++$failed;
+				}
 			}
+		}
+
+		// A site that has recovered stops being warned. Without this the notice
+		// stays up until someone dismisses it, and a warning that outlives the
+		// problem is the fastest way to teach people to ignore warnings.
+		if ( $attempted > 0 && 0 === $failed ) {
+			Debug_Log::clear_category( 'notification' );
 		}
 	}
 
@@ -154,6 +187,45 @@ class Email_Handler {
 	 * @param int                  $form_id       Form post ID.
 	 * @return void
 	 * @since 0.0.1
+	 */
+	/**
+	 * Transient key recording that an email was attempted for a donation+event.
+	 *
+	 * @param  string $event       Email event.
+	 * @param  int    $donation_id Donation ID.
+	 * @return string
+	 * @since  1.6.0
+	 */
+	public static function sent_marker_key( $event, $donation_id ) {
+		return 'suredonation_email_sent_' . (string) $event . '_' . absint( $donation_id );
+	}
+
+	/**
+	 * Whether an email for this donation and event has already been attempted.
+	 *
+	 * Answers "does this donation still owe the donor a receipt?", which the
+	 * PayPal webhook reconciler asks about a donation the frontend already
+	 * marked completed. Deliberately not `receipt_sent`: that column is written
+	 * only by Pro's PDF attachment path, so on free-only sites it is never set.
+	 *
+	 * @param  int    $donation_id Donation ID.
+	 * @param  string $event       Email event; defaults to the donation receipt.
+	 * @return bool
+	 * @since  1.6.0
+	 */
+	public static function has_sent( $donation_id, $event = self::EVENT_DONATION_COMPLETED ) {
+		return (bool) get_transient( self::sent_marker_key( $event, $donation_id ) );
+	}
+
+	/**
+	 * Send donation confirmation emails.
+	 *
+	 * @param int                  $donation_id   Donation ID.
+	 * @param int                  $campaign_id   Campaign ID.
+	 * @param array<string, mixed> $donation_data Donation data array.
+	 * @param int                  $form_id       Form post ID.
+	 * @return void
+	 * @since 1.0.0
 	 */
 	public static function send_donation_confirmation( $donation_id, $campaign_id, $donation_data, $form_id = 0 ) {
 		self::send_donation_emails( $donation_id, $campaign_id, $donation_data, $form_id, self::EVENT_DONATION_COMPLETED );
@@ -465,6 +537,30 @@ class Email_Handler {
 	}
 
 	/**
+	 * Read the stored submitted form fields off a donation row.
+	 *
+	 * The donation_data column is shared JSON that comes back either decoded or
+	 * still encoded depending on the caller, so both shapes are handled.
+	 *
+	 * @param array<string, mixed> $donation Donation row.
+	 * @return array<mixed> Stored fields, or [] when the donation has none.
+	 * @since 1.5.1
+	 */
+	private static function extract_stored_fields( $donation ) {
+		$donation_data = $donation['donation_data'] ?? [];
+
+		if ( is_string( $donation_data ) && '' !== $donation_data ) {
+			$donation_data = json_decode( $donation_data, true );
+		}
+
+		if ( ! is_array( $donation_data ) || ! isset( $donation_data['fields'] ) || ! is_array( $donation_data['fields'] ) ) {
+			return [];
+		}
+
+		return $donation_data['fields'];
+	}
+
+	/**
 	 * Identify a notification by the two fields that survive editing.
 	 *
 	 * `trigger` is a sanitized key and `email_to` is a smart tag, so neither is
@@ -596,15 +692,146 @@ class Email_Handler {
 			if ( ( $default['key'] ?? '' ) !== $key ) {
 				continue;
 			}
-			foreach ( [ 'subject', 'email_body', 'email_to', 'from_name', 'from_email', 'reply_to', 'name' ] as $field ) {
+			foreach ( [ 'subject', 'email_to', 'from_name', 'from_email', 'reply_to', 'name' ] as $field ) {
 				if ( ( $notification[ $field ] ?? '' ) !== ( $default[ $field ] ?? '' ) ) {
 					return true;
 				}
 			}
-			return false;
+
+			return ! self::is_same_markup(
+				is_string( $notification['email_body'] ?? null ) ? $notification['email_body'] : '',
+				is_string( $default['email_body'] ?? null ) ? $default['email_body'] : ''
+			);
 		}
 
 		return false;
+	}
+
+	/**
+	 * Whether two email bodies are the same markup, ignoring how it is serialised.
+	 *
+	 * A stored body has been through wp_kses_post(), and what that returns depends
+	 * on the core version: the HTML API parser in WordPress 7.2 decodes entities
+	 * (`We&#039;ll` becomes `We'll`) and rewrites void tags (`<br />` becomes
+	 * `<br>`), where the legacy parser left both alone. A strict compare therefore
+	 * reads an untouched default as an admin edit, and a row saved on one core
+	 * stops matching once the site moves to the other.
+	 *
+	 * A cheap pass undoes exactly those two spellings and settles every untouched
+	 * default without parsing, on any core. Where kses runs on the HTML API,
+	 * anything it cannot settle goes through the HTML API's normaliser, so only a
+	 * change to the actual text or tags counts.
+	 *
+	 * Only the quote and line-break spellings are matched across cores. A body
+	 * saved on 7.2 with another decoded entity (`&nbsp;` stored as a character)
+	 * still reads as edited if the site goes back to a legacy-parser core.
+	 *
+	 * @param string $stored   Body as stored on the form.
+	 * @param string $pristine Default body.
+	 * @return bool True when both are the same markup.
+	 * @since 1.7.5
+	 */
+	private static function is_same_markup( $stored, $pristine ) {
+		if ( $stored === $pristine ) {
+			return true;
+		}
+
+		if ( self::undo_kses_spelling( $stored ) === self::undo_kses_spelling( $pristine ) ) {
+			return true;
+		}
+
+		// Only parse where kses itself goes through the HTML API. On the legacy
+		// parser a default is stored byte-identical, so the cheap pass above is all
+		// it needs. The gate also keeps the parse off 6.7–6.9: normalize() exists
+		// there, but the filter that silences its warning only arrived in 7.0.
+		if ( ! self::kses_uses_html_api() ) {
+			return false;
+		}
+
+		// The defaults are constant for the request, like the set cached in
+		// is_customised(), so each is parsed once.
+		static $normalised_defaults = [];
+		if ( ! array_key_exists( $pristine, $normalised_defaults ) ) {
+			$normalised_defaults[ $pristine ] = self::normalise_markup( $pristine );
+		}
+
+		$normalised_stored  = self::normalise_markup( $stored );
+		$normalised_default = $normalised_defaults[ $pristine ];
+
+		// normalize() returns null for markup it cannot fully parse. Neither side
+		// can then be shown equal, so the row counts as edited: the safe reading,
+		// since it keeps the admin's copy.
+		if ( null === $normalised_stored || null === $normalised_default ) {
+			return false;
+		}
+
+		return $normalised_stored === $normalised_default;
+	}
+
+	/**
+	 * Undo the two spellings WordPress 7.2's kses changes in an email body.
+	 *
+	 * Only quote entities and self-closed line breaks are touched. `&lt;`, `&gt;`
+	 * and `&amp;` are left alone, so escaped text never compares equal to a tag.
+	 *
+	 * @param string $html Email body.
+	 * @return string Body with plain quotes and `<br>` line breaks.
+	 * @since 1.7.5
+	 */
+	private static function undo_kses_spelling( $html ) {
+		return str_replace(
+			[ '&#039;', '&#39;', '&apos;', '&quot;', '&#034;', '&#34;', '<br />', '<br/>' ],
+			[ "'", "'", "'", '"', '"', '"', '<br>', '<br>' ],
+			$html
+		);
+	}
+
+	/**
+	 * Whether wp_kses() runs on the HTML API parser (WordPress 7.2+).
+	 *
+	 * Probed rather than read off the version: that parser decodes `&#039;`, and
+	 * the legacy one keeps it. Any core where it does also has
+	 * WP_HTML_Processor::normalize() (6.7) and the `wp_trigger_error_trigger_error`
+	 * filter (7.0) that normalise_markup() relies on.
+	 *
+	 * @return bool True when kses decodes entities.
+	 * @since 1.7.5
+	 */
+	private static function kses_uses_html_api() {
+		static $uses = null;
+		if ( null === $uses ) {
+			$uses = method_exists( 'WP_HTML_Processor', 'normalize' ) && "'" === wp_kses( '&#039;', [] );
+		}
+		return $uses;
+	}
+
+	/**
+	 * Serialise markup through the HTML API, without warnings on failure.
+	 *
+	 * The processor raises a user warning when it meets markup it cannot fully
+	 * parse, such as misnested formatting tags. This runs inside a payment
+	 * request and the caller already treats a failed parse as "edited", so the
+	 * warning is silenced for this call alone.
+	 *
+	 * @param string $html Email body.
+	 * @return string|null Normalised markup, or null when it cannot be parsed.
+	 * @since 1.7.5
+	 */
+	private static function normalise_markup( $html ) {
+		$silence = static function ( $trigger, $function_name ) {
+			return 'WP_HTML_Processor::serialize' === $function_name ? false : $trigger;
+		};
+
+		add_filter( 'wp_trigger_error_trigger_error', $silence, 10, 2 );
+		try {
+			$normalised = \WP_HTML_Processor::normalize( $html );
+		} finally {
+			// Removed even if normalize() throws, so the warning is never left
+			// silenced for the rest of the request.
+			remove_filter( 'wp_trigger_error_trigger_error', $silence, 10 );
+		}
+
+		return $normalised;
 	}
 
 	/**
@@ -707,7 +934,19 @@ class Email_Handler {
 		$from_name  = self::process_smart_tags( is_string( $from_name ) ? $from_name : '', $donation_data, $campaign );
 		$from_email = self::process_smart_tags( is_string( $from_email ) ? $from_email : '', $donation_data, $campaign );
 		$reply_to   = self::process_smart_tags( is_string( $reply_to ) ? $reply_to : '', $donation_data, $campaign );
-		$subject    = str_replace( [ "\r", "\n" ], '', $subject );
+
+		// Subject and From Name are plain text, not HTML, so the HTML escaping
+		// every tag carries has to come back off here or a donor called
+		// "Ben & Jerry's" arrives as "Ben &amp; Jerry&#039;s" in the inbox.
+		// Decoding cannot reintroduce a header separator: a donor who literally
+		// types "&#13;" has the ampersand escaped to "&amp;#13;" on the way in,
+		// so one decode yields the harmless text "&#13;" rather than a carriage
+		// return — and the CRLF strip below runs after this regardless.
+		// SureForms does not escape its subject at all for the same reason.
+		$subject   = html_entity_decode( $subject, ENT_QUOTES, 'UTF-8' );
+		$from_name = html_entity_decode( $from_name, ENT_QUOTES, 'UTF-8' );
+
+		$subject = str_replace( [ "\r", "\n" ], '', $subject );
 
 		// Sanitize header values: strip CRLF to prevent header injection, validate emails.
 		$from_name   = str_replace( [ "\r", "\n" ], '', $from_name );
@@ -732,13 +971,26 @@ class Email_Handler {
 		 * (wp_mail() contract) inside the uploads directory. Non-string,
 		 * non-existent and out-of-uploads entries are dropped before sending.
 		 *
-		 * @param array<int, string>   $attachments   Attachment file paths. Default empty.
-		 * @param array<string, mixed> $notification  Notification settings.
-		 * @param array<string, mixed> $donation_data Donation data.
-		 * @param \WP_Post             $campaign      Campaign post object.
-		 * @param int                  $donation_id   Donation ID (0 when not available).
-		 * @param string               $event         The event that triggered this email (e.g. 'donation_completed').
+		 * A STRING KEY names the attachment for the recipient: wp_mail() passes
+		 * it to PHPMailer as the display name, so the file can be stored under
+		 * one name and delivered under another. Keys are run through
+		 * sanitize_file_name(), given the real file's extension when they lack
+		 * it, and dropped if nothing usable survives -- in which case the file's
+		 * own name is used.
+		 *
+		 * The display name is best effort. Core has never documented the
+		 * key-as-name behaviour, and a plugin that REPLACES pluggable wp_mail()
+		 * (some API-based mailers do) may iterate values only and drop the key,
+		 * delivering the file under its stored name instead.
+		 *
+		 * @param array<int|string, string> $attachments   Attachment file paths, optionally keyed by display name. Default empty.
+		 * @param array<string, mixed>      $notification  Notification settings.
+		 * @param array<string, mixed>      $donation_data Donation data.
+		 * @param \WP_Post|null             $campaign      Campaign post object, or null for a standalone form.
+		 * @param int                       $donation_id   Donation ID (0 when not available).
+		 * @param string                    $event         The event that triggered this email (e.g. 'donation_completed').
 		 * @since 1.5.0
+		 * @since 1.5.1 A string key names the attachment for the recipient.
 		 */
 		$attachments = apply_filters( 'suredonation_email_attachments', [], $notification, $donation_data, $campaign, $donation_id, $event );
 
@@ -746,30 +998,101 @@ class Email_Handler {
 		$base_real   = isset( $upload_dir['basedir'] ) && is_string( $upload_dir['basedir'] ) ? realpath( $upload_dir['basedir'] ) : false;
 		$uploads_dir = is_string( $base_real ) ? trailingslashit( wp_normalize_path( $base_real ) ) : '';
 
-		$attachments = is_array( $attachments ) ? array_values(
-			array_filter(
-				$attachments,
-				static function ( $path ) use ( $uploads_dir ) {
-					if ( ! is_string( $path ) || '' === $path || ! file_exists( $path ) ) {
-						return false;
-					}
-
-					// Containment check: only files inside the uploads directory
-					// may be attached — a filtered-in traversal path or symlink
-					// must not exfiltrate arbitrary server files by email.
-					$real = realpath( $path );
-
-					if ( ! is_string( $real ) || '' === $uploads_dir ) {
-						return false;
-					}
-
-					return 0 === strpos( wp_normalize_path( $real ), $uploads_dir );
+		$attachments = is_array( $attachments ) ? array_filter(
+			$attachments,
+			static function ( $path ) use ( $uploads_dir ) {
+				if ( ! is_string( $path ) || '' === $path || ! file_exists( $path ) ) {
+					return false;
 				}
-			)
+
+				// Containment check: only files inside the uploads directory
+				// may be attached — a filtered-in traversal path or symlink
+				// must not exfiltrate arbitrary server files by email.
+				$real = realpath( $path );
+
+				if ( ! is_string( $real ) || '' === $uploads_dir ) {
+					return false;
+				}
+
+				return 0 === strpos( wp_normalize_path( $real ), $uploads_dir );
+			}
 		) : [];
 
+		// Re-key rather than array_values(): a string key is the name the
+		// recipient sees, which is how a receipt stored under an unguessable
+		// filename arrives as something readable. Keys that do not survive
+		// sanitize_file_name() are dropped so the attachment falls back to the
+		// file's own name — never to attacker-shaped text in a mail header.
+		$named_attachments = [];
+
+		foreach ( $attachments as $key => $path ) {
+			$name = is_string( $key ) ? sanitize_file_name( $key ) : '';
+
+			// sanitize_file_name() neither requires nor preserves an extension, so
+			// a key like "Receipt for Ada" would be delivered with none at all --
+			// PHPMailer takes the content type from the PATH, leaving the reader a
+			// file their OS cannot open by double-clicking. Reconcile the two.
+			if ( '' !== $name ) {
+				$real_ext = strtolower( (string) pathinfo( $path, PATHINFO_EXTENSION ) );
+
+				if ( '' !== $real_ext && strtolower( (string) pathinfo( $name, PATHINFO_EXTENSION ) ) !== $real_ext ) {
+					$name .= '.' . $real_ext;
+				}
+			}
+
+			// A name already claimed by an earlier attachment would silently
+			// replace it, losing a file that used to be sent. Keep both: the
+			// loser falls back to its own filename rather than disappearing.
+			if ( '' !== $name && ! isset( $named_attachments[ $name ] ) ) {
+				$named_attachments[ $name ] = $path;
+				continue;
+			}
+
+			$named_attachments[] = $path;
+		}
+
+		$attachments = $named_attachments;
+
 		// Send email.
+		//
+		// wp_mail_failed carries PHPMailer's own account of what went wrong -
+		// "SMTP connect() failed", "Could not instantiate mail function" - which
+		// is the difference between an entry that names the problem and one that
+		// only says there was one. Hooked around this call rather than registered
+		// once, so a failure raised by anything else sending mail in the same
+		// request cannot be read as ours.
+		$failure = null;
+		$capture = static function ( $error ) use ( &$failure ) {
+			$failure = $error;
+		};
+
+		add_action( 'wp_mail_failed', $capture );
+
 		$sent = wp_mail( $to_email, $subject, $email_body, $headers, $attachments );
+
+		remove_action( 'wp_mail_failed', $capture );
+
+		if ( ! $sent ) {
+			// A donor who paid and heard nothing is a support ticket on a site
+			// that looks healthy from every other angle: the donation is
+			// recorded, the money arrived, and the only thing missing is the
+			// one artifact the donor can see.
+			//
+			// The recipient address is not recorded. It is the donor's email and
+			// the notification name already says who it was for. The reason may
+			// quote one - PHPMailer names the address it could not deliver to -
+			// and Debug_Log::scrub_text() replaces it with [email] on the way in.
+			Debug_Log::append(
+				[
+					'type'        => 'email',
+					'source'      => 'email:' . ( isset( $notification['name'] ) && is_string( $notification['name'] ) ? $notification['name'] : 'donation' ),
+					'message'     => 'Donation email could not be sent. ' . self::get_mail_failure_reason( $failure ),
+					'donation_id' => $donation_id,
+					'code'        => Helper::get_string_value( $event ),
+				],
+				'notification'
+			);
+		}
 
 		// Log email send attempt.
 		// 4th param is display name (not machine ID). Pre-release plugin (v0.0.1) with no
@@ -778,6 +1101,69 @@ class Email_Handler {
 		do_action( 'suredonation_email_sent', $donation_id, $to_email, $sent, $notification_name );
 
 		return $sent;
+	}
+
+	/**
+	 * Why wp_mail() refused the message.
+	 *
+	 * The entry is close to useless without it. "Donation email could not be
+	 * sent" is equally true of a missing SMTP plugin, a rejected password and a
+	 * mailbox that is full, and there is nothing in common to do about the
+	 * three.
+	 *
+	 * Names the most likely cause rather than saying nothing when PHPMailer
+	 * raised no error of its own: a site with no SMTP plugin is handing the
+	 * message to PHP's mail(), which on most shared hosting is disabled, or
+	 * accepted and then dropped for failing SPF. That is both the usual answer
+	 * and the one a site owner can act on without us.
+	 *
+	 * @param WP_Error|null $error Error raised through wp_mail_failed, if any.
+	 * @since 1.7.0
+	 * @return string Plain-text reason. Never empty.
+	 */
+	private static function get_mail_failure_reason( $error ) {
+		$reason = $error instanceof WP_Error ? Helper::get_string_value( $error->get_error_message() ) : '';
+
+		if ( '' !== $reason ) {
+			return $reason;
+		}
+
+		if ( ! self::is_any_smtp_plugin_active() ) {
+			return 'No SMTP plugin is active, so the message was handed to PHP mail().';
+		}
+
+		return 'Email sending failed for an unknown reason.';
+	}
+
+	/**
+	 * Whether a plugin that takes delivery over from PHP mail() is active.
+	 *
+	 * The same list SureForms detects with, read against the same active-plugin
+	 * set (Helper::get_active_plugin_paths(), multisite merge included), so the
+	 * two plugins agree on what counts as an SMTP plugin and a site owner is not
+	 * told different things by each. It answers one question - whether a missing
+	 * SMTP plugin is worth naming as the likely cause - and is deliberately not
+	 * consulted anywhere else.
+	 *
+	 * @since 1.7.0
+	 * @return bool
+	 */
+	private static function is_any_smtp_plugin_active() {
+		$smtp_plugins = [
+			'wp-mail-smtp/wp_mail_smtp.php',
+			'post-smtp/postman-smtp.php',
+			'easy-wp-smtp/easy-wp-smtp.php',
+			'wp-smtp/wp-smtp.php',
+			'newsletter/plugin.php',
+			'fluent-smtp/fluent-smtp.php',
+			'pepipost-smtp/pepipost-smtp.php',
+			'mail-bank/wp-mail-bank.php',
+			'smtp-mailer/smtp-mailer.php',
+			'suremails/suremails.php',
+			'site-mailer/site-mailer.php',
+		];
+
+		return (bool) array_intersect( $smtp_plugins, Helper::get_active_plugin_paths() );
 	}
 
 	/**
@@ -794,12 +1180,15 @@ class Email_Handler {
 		$currency       = isset( $donation_data['currency'] ) && is_string( $donation_data['currency'] ) ? $donation_data['currency'] : 'USD';
 		$campaign_title = ( $campaign instanceof \WP_Post ) ? $campaign->post_title : '';
 
-		// Calculate total amount (base + fees) - ensure numeric types.
-		$amount_value       = $donation_data['amount'] ?? 0;
+		// What the donor was charged. Summing the two columns double-counted the
+		// fee on Stripe, whose `amount` already includes it. {donation_amount}
+		// wants the gift on its own, so it comes back off the charged total
+		// rather than off the column, which means the same thing on neither
+		// gateway.
 		$fees_covered_value = $donation_data['fees_covered'] ?? 0;
-		$base_amount        = is_numeric( $amount_value ) ? (float) $amount_value : 0.0;
 		$fees_covered       = is_numeric( $fees_covered_value ) ? (float) $fees_covered_value : 0.0;
-		$total_amount       = $base_amount + $fees_covered;
+		$total_amount       = Donations::get_charged_amount( $donation_data );
+		$base_amount        = $total_amount - $fees_covered;
 
 		// Format amounts with currency symbol.
 		$formatted_amount = Payment_Helper::format_amount( $total_amount, $currency );
@@ -841,6 +1230,21 @@ class Email_Handler {
 			$offline_instructions = Offline_Helper::get_offline_instructions();
 		}
 
+		// send_donation_emails() lifts the submitted fields to the top level
+		// before it gets here, but it is not the only caller: SureDonation Pro's
+		// PDF receipt renderer passes a raw donation row, where the same data
+		// sits a level down under donation_data. Without this, {form_fields} and
+		// {field_<slug>} resolve to nothing on every receipt PDF.
+		//
+		// Normalises `fields` only — a raw row is not made generally safe here,
+		// and e.g. {subscription_interval} stays nested and empty for one.
+		if ( ! isset( $donation_data['fields'] ) ) {
+			$stored_fields = self::extract_stored_fields( $donation_data );
+			if ( ! empty( $stored_fields ) ) {
+				$donation_data['fields'] = $stored_fields;
+			}
+		}
+
 		$tags = [
 			'{donor_name}'            => esc_html( $donor_name ),
 			'{donor_email}'           => esc_html( $donor_email ),
@@ -865,7 +1269,10 @@ class Email_Handler {
 			'{refund_amount}'         => isset( $donation_data['refund_amount'] ) && is_numeric( $donation_data['refund_amount'] )
 				? esc_html( Payment_Helper::format_amount( (float) $donation_data['refund_amount'], $currency ) )
 				: '',
-			'{offline_instructions}'  => wp_kses_post( $offline_instructions ),
+			'{offline_instructions}'  => Helper::kses_post_svg_safe( $offline_instructions ),
+			'{form_fields}'           => Helper::render_submitted_fields(
+				isset( $donation_data['fields'] ) && is_array( $donation_data['fields'] ) ? $donation_data['fields'] : []
+			),
 		];
 
 		// Apply filters to allow adding custom smart tags.
@@ -898,8 +1305,86 @@ class Email_Handler {
 			$tags[ $tag_key ] = esc_html( (string) $tag_value );
 		}
 
-		// Replace smart tags.
-		return str_replace( array_keys( $tags ), array_values( $tags ), $content );
+		// Substitute every tag in ONE pass over the original template.
+		//
+		// This used to be a str_replace() over the whole tag map, which re-scans
+		// its own output: each replacement was exposed to the search terms of
+		// every later key. Donor-submitted values are only sanitize_text_field()'d
+		// and esc_html() does not escape braces, so a donor who typed
+		// "{admin_email}" into any field whose tag the template used had the
+		// site's administrator address substituted into it — on the public
+		// thank-you page as well as in email. The same held for a donor whose
+		// NAME was "{admin_email}", via the long-standing {donor_name} tag.
+		//
+		// preg_replace_callback() never re-scans what it inserts, so no resolved
+		// value — core or donor — can contain a tag that later resolves. That
+		// closes the class rather than reordering around it, and it keeps any
+		// tag a third party registers on the filter above equally safe.
+		return self::substitute_smart_tags( $content, $tags, $donation_data );
+	}
+
+	/**
+	 * Replace every smart tag in one non-re-scanning pass.
+	 *
+	 * Resolution order for a matched `{token}`:
+	 *   1. `field_<slug>` against the donation's submitted fields.
+	 *   2. the core/filtered tag map.
+	 *   3. anything else is left exactly as written.
+	 *
+	 * Steps 2 and 3 preserve what the previous str_replace() did — an unknown
+	 * `{token}` stays visible, because templates legitimately contain braces the
+	 * plugin does not own. Step 1 deliberately differs: an unmatched field tag
+	 * resolves to an empty string rather than staying visible, since it most
+	 * often means the field was deleted from the form after the template was
+	 * written, and a donor should not read `{field_gift-aid}` in their receipt.
+	 *
+	 * @param string               $content       Template content.
+	 * @param array<string,string> $tags          Tag map keyed with braces, already escaped.
+	 * @param array<string, mixed> $donation_data Donation data.
+	 * @return string Content with every tag resolved.
+	 * @since 1.7.0
+	 */
+	private static function substitute_smart_tags( $content, $tags, $donation_data ) {
+		if ( ! is_string( $content ) || '' === $content ) {
+			return is_string( $content ) ? $content : '';
+		}
+
+		$fields = isset( $donation_data['fields'] ) && is_array( $donation_data['fields'] )
+			? $donation_data['fields']
+			: [];
+
+		// The token class is deliberately "anything but a brace" rather than
+		// [a-z0-9_]: a field slug can carry characters a tag name never would.
+		// The settings-driven privacy field is the literal
+		// 'suredonation_privacy_consent', and a slug absent from the saved form
+		// is submitter-controlled and only sanitize_text_field()-capped. The
+		// captured text is only ever used as an array lookup key.
+		return (string) preg_replace_callback(
+			'/\{([^{}]+)\}/',
+			static function ( $matches ) use ( $tags, $fields ) {
+				$token = $matches[1];
+
+				if ( 0 === strpos( $token, 'field_' ) ) {
+					$slug = substr( $token, strlen( 'field_' ) );
+
+					if ( ! isset( $fields[ $slug ] ) ) {
+						return '';
+					}
+
+					$entry = $fields[ $slug ];
+					$value = is_array( $entry ) ? ( $entry['value'] ?? '' ) : $entry;
+
+					// Checkboxes persist the canonical untranslated Yes/No
+					// tokens so the stored column stays comparable across
+					// locales; every display layer translates on read, as
+					// render_submitted_fields() does for {form_fields}.
+					return esc_html( Helper::format_checkbox_field_value( $value ) );
+				}
+
+				return $tags[ $matches[0] ] ?? $matches[0];
+			},
+			$content
+		);
 	}
 
 	/**

@@ -16,9 +16,13 @@
 
 namespace SureDonation\Inc\API;
 
+use SureDonation\Inc\Campaign_Templates\Campaign_Templates;
 use SureDonation\Inc\Campaigns\Campaign_Cpt;
+use SureDonation\Inc\Campaigns\Campaign_Page;
 use SureDonation\Inc\Helper;
 use SureDonation\Inc\Onboarding;
+use SureDonation\Inc\Payments\PayPal\PayPal_Helper;
+use SureDonation\Inc\Payments\Stripe\Stripe_Helper;
 use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -79,6 +83,27 @@ class Onboarding_API {
 	 * @var string
 	 */
 	public const TOUR_PENDING_META = 'suredonation_campaign_tour_pending';
+
+	/**
+	 * User-meta key recording the campaign this admin last created in
+	 * onboarding.
+	 *
+	 * `get-status` describes it so the final step shows its current state
+	 * (published, cover image). The wizard only uses it when the id matches
+	 * the campaign created in the current run.
+	 *
+	 * @since 1.7.2
+	 * @var string
+	 */
+	public const CAMPAIGN_META = 'suredonation_onboarding_campaign';
+
+	/**
+	 * Largest goal `POST /campaigns` accepts (its validate_callback).
+	 *
+	 * @since 1.7.2
+	 * @var float
+	 */
+	private const MAX_GOAL_AMOUNT = 999999999.99;
 
 	/**
 	 * Return endpoint definitions for Rest_Api to register.
@@ -187,13 +212,21 @@ class Onboarding_API {
 	/**
 	 * GET /onboarding/get-status.
 	 *
+	 * Also reports gateway connection state and the campaign this admin
+	 * created in onboarding, so the payment and done steps reflect the site
+	 * rather than only the current wizard session (and refresh after a
+	 * gateway is connected in another tab).
+	 *
 	 * @return WP_REST_Response
 	 * @since 1.0.0
 	 */
 	public function get_status() {
 		return new WP_REST_Response(
 			[
-				'completed' => Onboarding::get_instance()->is_completed() ? 'yes' : 'no',
+				'completed'        => Onboarding::get_instance()->is_completed() ? 'yes' : 'no',
+				'stripe_connected' => Stripe_Helper::is_stripe_connected(),
+				'paypal_connected' => PayPal_Helper::is_paypal_connected(),
+				'campaign'         => $this->get_campaign_summary( $this->get_onboarding_campaign_id() ),
 			]
 		);
 	}
@@ -206,17 +239,71 @@ class Onboarding_API {
 	 * @since 1.0.0
 	 */
 	public function set_status( $request ) {
-		$completed = $request->get_param( 'completed' );
-		Onboarding::get_instance()->set_completed( 'yes' === $completed ? 'yes' : 'no' );
+		$completed = 'yes' === $request->get_param( 'completed' ) ? 'yes' : 'no';
+		Onboarding::get_instance()->set_completed( $completed );
+
+		$analytics = $request->get_param( 'analytics' );
+		if ( is_array( $analytics ) ) {
+			/**
+			 * Fires when the setup wizard is finished or exited, with what the
+			 * admin did in it.
+			 *
+			 * Only the wizard's Finish and Exit Setup buttons call set-status
+			 * with this data; closing the tab sends nothing.
+			 *
+			 * @since 1.7.5
+			 *
+			 * @param string               $completed 'yes' when finished, 'no' when exited early.
+			 * @param array<string, mixed> $analytics Allowlisted wizard data.
+			 */
+			do_action( 'suredonation_onboarding_status_saved', $completed, $this->sanitize_wizard_analytics( $analytics ) );
+		}
 
 		return new WP_REST_Response( [ 'success' => true ] );
 	}
 
 	/**
+	 * Reduce the wizard's analytics blob to known keys and known step names.
+	 *
+	 * The blob is whatever the browser posted, so each value is checked
+	 * against a closed set rather than trusted.
+	 *
+	 * @param array<mixed> $analytics Raw analytics from the request.
+	 * @return array{skipped_steps: string, exit_step: string, migration_ran: string, campaign_created: string}
+	 * @since 1.7.5
+	 */
+	private function sanitize_wizard_analytics( array $analytics ) {
+		// Route paths without the leading slash, plus the 'campaign' step
+		// name the campaign screens record when they are skipped. Mirrors
+		// ONBOARDING_ROUTES_CONFIG in src/admin/onboarding/onboarding-routes-config.js:
+		// a route added there must be added here, or it reports as ''.
+		$steps =[ 'welcome', 'import', 'campaign', 'campaign/template', 'campaign/details', 'payment', 'user-details', 'done' ];
+
+		$skipped = isset( $analytics['skippedSteps'] ) && is_array( $analytics['skippedSteps'] )
+			? array_values( array_intersect( $steps, array_filter( $analytics['skippedSteps'], 'is_string' ) ) )
+			: [];
+
+		$exit_step = isset( $analytics['exitStep'] ) && is_string( $analytics['exitStep'] ) && in_array( $analytics['exitStep'], $steps, true )
+			? $analytics['exitStep']
+			: '';
+
+		return [
+			'skipped_steps'    => implode( ',', $skipped ),
+			'exit_step'        => $exit_step,
+			'migration_ran'    => ! empty( $analytics['migrationRan'] ) ? 'yes' : 'no',
+			'campaign_created' => ! empty( $analytics['campaignCreated'] ) ? 'yes' : 'no',
+		];
+	}
+
+	/**
 	 * POST /onboarding/create-campaign.
 	 *
-	 * Creates a published campaign post + writes its meta. Returns the new
-	 * campaign id + edit URL so the JS can persist it in onboarding state.
+	 * Validates the onboarding form, then creates the campaign through
+	 * `POST /campaigns` so onboarding and the Campaigns screen share one
+	 * creation path: the template id lands in `meta_input` before the
+	 * seeding hooks run, the template hero becomes the featured image, and
+	 * the default form and page are seeded. Returns the campaign summary the
+	 * final step shows (title, status, public or preview URL, image).
 	 *
 	 * @param WP_REST_Request $request Request.
 	 * @return WP_REST_Response|WP_Error
@@ -225,17 +312,20 @@ class Onboarding_API {
 	public function create_campaign( $request ) {
 		$name        = sanitize_text_field( (string) $request->get_param( 'name' ) );
 		$goal_type   = (string) $request->get_param( 'goal_type' );
-		$description = wp_kses_post( (string) $request->get_param( 'description' ) );
+		$description = Helper::kses_post_svg_safe( (string) $request->get_param( 'description' ) );
+		$template_id = sanitize_key( Helper::get_string_value( $request->get_param( 'template_id' ) ) );
+		$image_raw   = $request->get_param( 'featured_image' );
+		$image_id    = is_numeric( $image_raw ) ? absint( $image_raw ) : 0;
 
 		// Clamp to a non-negative, finite, sane range. The JS already
 		// validates this, but the endpoint is callable directly by any
-		// manage_options user and shouldn't trust client-side bounds.
+		// manage_options user and shouldn't trust client-side bounds. The cap
+		// matches what `POST /campaigns` accepts, so a clamped value passes it.
 		$goal_amount = (float) $request->get_param( 'goal_amount' );
 		if ( ! is_finite( $goal_amount ) || $goal_amount < 0 ) {
 			$goal_amount = 0.0;
 		}
-		// Cap at 1e9 so a stray "1e308" can't poison campaign meta.
-		$goal_amount = min( $goal_amount, 1000000000.0 );
+		$goal_amount = min( $goal_amount, self::MAX_GOAL_AMOUNT );
 
 		if ( '' === trim( $name ) ) {
 			return new WP_Error(
@@ -249,30 +339,46 @@ class Onboarding_API {
 			$goal_type = 'raised_amount';
 		}
 
-		// Publish the campaign so it behaves like one created via the normal
-		// flow: the save_post_suredonation_cmpgn hook auto-creates its default
-		// donation form, and the campaign becomes selectable in the Donation
-		// Form block (whose query is limited to published campaigns).
-		$result = wp_insert_post(
-			[
-				'post_type'    => Campaign_Cpt::POST_TYPE,
-				'post_status'  => 'publish',
-				'post_title'   => $name,
-				'post_excerpt' => $description,
-				'post_author'  => get_current_user_id(),
-			],
-			true
-		);
-
-		if ( is_wp_error( $result ) ) {
+		if ( '' !== $template_id && ! Campaign_Templates::get_instance()->exists( $template_id ) ) {
 			return new WP_Error(
-				'suredonation_campaign_create_failed',
-				$result->get_error_message(),
-				[ 'status' => 500 ]
+				'suredonation_campaign_template_invalid',
+				__( 'That campaign template is not available.', 'suredonation' ),
+				[ 'status' => 400 ]
 			);
 		}
 
-		$campaign_id = (int) $result;
+		// Only an image attachment becomes the cover.
+		if ( $image_id && ! wp_attachment_is_image( $image_id ) ) {
+			$image_id = 0;
+		}
+
+		$inner = new WP_REST_Request( 'POST', '/suredonation/v1/campaigns' );
+		$inner->set_param( 'title', $name );
+		$inner->set_param( 'description', $description );
+		$inner->set_param( 'goal_type', $goal_type );
+		$inner->set_param( 'goal_amount', $goal_amount );
+		if ( '' !== $template_id ) {
+			$inner->set_param( 'template_id', $template_id );
+		}
+		if ( $image_id ) {
+			$inner->set_param( 'featured_image', $image_id );
+		}
+
+		$response = rest_do_request( $inner );
+		$data     = (array) $response->get_data();
+
+		// Keep the inner status: a rejected parameter is still a 400.
+		if ( $response->is_error() ) {
+			$error = $response->as_error();
+			return new WP_Error(
+				'suredonation_campaign_create_failed',
+				$error instanceof WP_Error ? $error->get_error_message() : __( 'Could not create the campaign.', 'suredonation' ),
+				[ 'status' => $response->get_status() ]
+			);
+		}
+
+		$campaign    = isset( $data['campaign'] ) && is_array( $data['campaign'] ) ? $data['campaign'] : [];
+		$campaign_id = absint( $campaign['id'] ?? 0 );
 
 		if ( $campaign_id <= 0 ) {
 			return new WP_Error(
@@ -282,27 +388,65 @@ class Onboarding_API {
 			);
 		}
 
-		Helper::update_campaign_meta(
-			$campaign_id,
-			[
-				'goal_type'   => $goal_type,
-				'goal_amount' => $goal_amount,
-			]
-		);
-
 		// Arm the first-run tour for this campaign: the wizard leaves via a full
 		// page reload, so the SPA's transient `justCreated` flag never reaches the
 		// campaign page. The pending pointer makes the tour fire the first time the
 		// user opens this campaign's detail page instead.
 		update_user_meta( get_current_user_id(), self::TOUR_PENDING_META, $campaign_id );
+		update_user_meta( get_current_user_id(), self::CAMPAIGN_META, $campaign_id );
 
 		return new WP_REST_Response(
 			[
 				'success'     => true,
 				'campaign_id' => $campaign_id,
 				'edit_url'    => admin_url( 'admin.php?page=suredonation#/campaigns/' . $campaign_id ),
+				'campaign'    => $this->get_campaign_summary( $campaign_id ),
 			]
 		);
+	}
+
+	/**
+	 * The campaign this admin created in onboarding, or 0.
+	 *
+	 * @return int Campaign post id.
+	 * @since 1.7.2
+	 */
+	private function get_onboarding_campaign_id() {
+		$stored = get_user_meta( get_current_user_id(), self::CAMPAIGN_META, true );
+		return is_numeric( $stored ) ? absint( $stored ) : 0;
+	}
+
+	/**
+	 * Describe an onboarding campaign for the final step.
+	 *
+	 * `url` is the public permalink once published, otherwise the preview
+	 * link. `has_example_copy` reports template example text still in place
+	 * when the campaign template module tracks it.
+	 *
+	 * @param int $campaign_id Campaign post id.
+	 * @return array<string, mixed>|null Summary, or null when the campaign is gone.
+	 * @since 1.7.2
+	 */
+	private function get_campaign_summary( $campaign_id ) {
+		$post = $campaign_id ? get_post( $campaign_id ) : null;
+		if ( ! $post || Campaign_Cpt::POST_TYPE !== $post->post_type || 'trash' === $post->post_status ) {
+			return null;
+		}
+
+		$is_published = 'publish' === $post->post_status;
+		$url          = $is_published ? get_permalink( $post ) : get_preview_post_link( $post );
+		$image_url    = get_the_post_thumbnail_url( $post, 'medium' );
+
+		return [
+			'id'               => (int) $post->ID,
+			'title'            => html_entity_decode( get_the_title( $post ), ENT_QUOTES, 'UTF-8' ),
+			'post_status'      => $post->post_status,
+			'url'              => is_string( $url ) ? $url : '',
+			'image_url'        => is_string( $image_url ) ? $image_url : '',
+			'has_example_copy' => method_exists( Campaign_Page::class, 'has_example_content' )
+				? (bool) Campaign_Page::has_example_content( $post->ID )
+				: false,
+		];
 	}
 
 	/**

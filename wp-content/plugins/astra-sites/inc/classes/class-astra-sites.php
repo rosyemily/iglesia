@@ -156,6 +156,8 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 			add_filter( 'ai_builder_languages_directory', array( $this, 'change_languages_directory' ), 10, 1 );
 			add_filter( 'one_onboarding_textdomain', array( $this, 'get_astra_sites_textdomain' ) );
 			add_filter( 'one_onboarding_languages_directory', array( $this, 'change_languages_directory' ) );
+			add_filter( 'astra_sites_valid_url', array( $this, 'add_valid_image_hosts' ) );
+			add_filter( 'zipwp_images_allowed_hosts', array( $this, 'add_valid_image_hosts' ) );
 
 			// AJAX.
 			$this->ajax = array(
@@ -165,6 +167,7 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 				'astra-sites-getting-started-notice' => 'getting_started_notice',
 				'astra-sites-favorite' => 'add_to_favorite',
 				'astra-sites-api-request' => 'api_request',
+				'astra-sites-demo-data-status' => 'demo_data_status',
 				'astra-sites-elementor-api-request' => 'elementor_api_request',
 				'astra-sites-elementor-flush-request' => 'elementor_flush_request',
 				'astra-page-elementor-insert-page' => 'elementor_process_import_for_page',
@@ -608,12 +611,17 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 		 * @return boolean
 		 */
 		public function is_starter_templates_request() {
-
-			if ( isset( $_REQUEST['action'] ) && in_array( $_REQUEST['action'], array_keys( $this->ajax ), true ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Fetching GET parameter, no nonce associated with this action.
-				return true;
+			// Cheap bail first: this runs from the status_header / php_error_message filters, including on the fatal-error shutdown path, before pluggable functions (current_user_can / wp_verify_nonce) are guaranteed to be loaded, and on every normal request where it must not load the user.
+			if ( ! isset( $_REQUEST['action'] ) || ! in_array( $_REQUEST['action'], array_keys( $this->ajax ), true ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- capability + nonce verified below, once pluggable functions exist.
+				return false;
 			}
 
-			return false;
+			if ( ! function_exists( 'wp_doing_ajax' ) || ! function_exists( 'current_user_can' ) || ! function_exists( 'check_ajax_referer' ) ) {
+				return false;
+			}
+
+			// Apply only to the plugin's own authenticated, nonce-verified AJAX requests, never to unauthenticated page loads.
+			return wp_doing_ajax() && current_user_can( 'edit_posts' ) && false !== check_ajax_referer( 'astra-sites', '_ajax_nonce', false );
 		}
 
 		/**
@@ -782,9 +790,9 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 			}
 
 			// $id would be in string for AI templates and in number for classic templates.
-			$id = isset( $_POST['id'] ) ? sanitize_text_field( $_POST['id'] ) : '';
+			$id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
 
-			if ( empty( $id ) || '0' === $id ) {
+			if ( ! Astra_Sites_Reporting::is_usable_template_id( $id ) ) {
 				wp_send_json_error(
 					array(
 						/* translators: %s is the Template ID. */
@@ -912,33 +920,80 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 				wp_send_json_error( __( 'Invalid Post Meta', 'astra-sites' ) );
 			}
 
-			$meta    = json_decode( $data['post-meta']['_elementor_data'], true );
-			$post_id = isset( $_POST['id'] ) ? absint( sanitize_key( $_POST['id'] ) ) : '';
+			$meta = json_decode( $data['post-meta']['_elementor_data'], true );
 
-			if ( empty( $post_id ) || empty( $meta ) ) {
-				wp_send_json_error( __( 'Invalid Post ID or Elementor Meta', 'astra-sites' ) );
+			if ( empty( $meta ) ) {
+				wp_send_json_error( __( 'Invalid Elementor Meta', 'astra-sites' ) );
 			}
 
-			if ( isset( $data['astra-page-options-data'] ) && isset( $data['astra-page-options-data']['elementor_load_fa4_shim'] ) ) {
-				update_option( 'elementor_load_fa4_shim', $data['astra-page-options-data']['elementor_load_fa4_shim'] );
+			// Site wide Elementor settings are an administrator level change, so only update
+			// them when the current user is actually allowed to manage the site options.
+			if ( current_user_can( 'manage_options' ) ) {
+				if ( isset( $data['astra-page-options-data'] ) && isset( $data['astra-page-options-data']['elementor_load_fa4_shim'] ) ) {
+					update_option( 'elementor_load_fa4_shim', $data['astra-page-options-data']['elementor_load_fa4_shim'] );
+				}
+
+				// Check flexbox container, If inactive then activate it.
+				$flexbox_container = get_option( 'elementor_experiment-container' );
+				// Check if the value is 'inactive'.
+				if ( 'inactive' === $flexbox_container ) {
+					// Delete the option to clear the cache.
+					delete_option( 'elementor_experiment-container' );
+
+					// Update the option to 'active' to activate the flexbox container.
+					update_option( 'elementor_experiment-container', 'active' );
+				}
 			}
 
-			// Check flexbox container, If inactive then activate it.
-			$flexbox_container = get_option( 'elementor_experiment-container' );
-			// Check if the value is 'inactive'.
-			if ( 'inactive' === $flexbox_container ) {
-				// Delete the option to clear the cache.
-				delete_option( 'elementor_experiment-container' );
-
-				// Update the option to 'active' to activate the flexbox container.
-				update_option( 'elementor_experiment-container', 'active' );
-			}
-
+			// The `id` received here is the remote template ID, not a local post ID. The processed
+			// data is handed back to the Elementor editor, so nothing is written onto a local post.
 			$import      = new \Elementor\TemplateLibrary\Astra_Sites_Elementor_Pages();
-			$import_data = $import->import( $post_id, $meta );
+			$import_data = $import->import( $meta );
 
-			delete_option( 'astra_sites_import_elementor_data_' . $id );
+			self::drop_elementor_data_id( $id );
 			wp_send_json_success( $import_data );
+		}
+
+		/**
+		 * Send the id of the template whose data is stored on the site, or an empty id
+		 * when it is missing, for an AI import, saved over an hour ago, or saved before a
+		 * previous import's batch started.
+		 *
+		 * @since 4.7.14
+		 *
+		 * @return void
+		 */
+		public function demo_data_status() {
+
+			// Verify Nonce.
+			check_ajax_referer( 'astra-sites', '_ajax_nonce' );
+
+			if ( ! current_user_can( 'manage_options' ) ) {
+				wp_send_json_error();
+			}
+
+			$data       = Astra_Sites_File_System::get_instance()->get_demo_content();
+			$saved_time = (int) get_option( 'astra_sites_import_data_saved_time', 0 );
+			$age        = time() - $saved_time;
+
+			// Data saved before a previous import's batch started is deleted when that batch
+			// completes, see delete_related_transient(). A fresh fetch protects it.
+			$batch_started = (int) get_option( 'astra_sites_batch_process_started_time', 0 );
+
+			$is_usable = is_array( $data )
+				&& ! empty( $data['id'] )
+				&& is_scalar( $data['id'] )
+				&& 'ai' !== get_option( 'astra_sites_current_import_template_type' )
+				&& $saved_time > 0
+				&& $age >= 0
+				&& $age < HOUR_IN_SECONDS
+				&& ( $batch_started <= 0 || $saved_time > $batch_started );
+
+			wp_send_json_success(
+				array(
+					'template_id' => $is_usable ? (string) $data['id'] : '',
+				)
+			);
 		}
 
 		/**
@@ -951,7 +1006,7 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 			// Verify Nonce.
 			check_ajax_referer( 'astra-sites', '_ajax_nonce' );
 
-			if ( ! current_user_can( 'edit_posts' ) ) {
+			if ( ! current_user_can( 'manage_options' ) ) {
 				wp_send_json_error();
 			}
 
@@ -1003,7 +1058,7 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 
 			$request = wp_safe_remote_get( $api_url, $api_args );
 
-			Astra_Sites_Error_Handler::get_instance()->stop_error_handler();
+			// The handler stays armed for the rest of this request, so an error while saving the data is reported too.
 
 			if ( is_wp_error( $request ) ) {
 				$wp_error_code = $request->get_error_code();
@@ -1030,6 +1085,19 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 
 			$code      = (int) wp_remote_retrieve_response_code( $request );
 			$demo_data = json_decode( wp_remote_retrieve_body( $request ), true );
+
+			// A 200 with a non-JSON body (proxy/firewall page, truncated response) must fail here,
+			// otherwise every later import step reads empty demo data. Code '500' maps to the
+			// server-error message in the onboarding getDemo().
+			if ( 200 === $code && ( empty( $demo_data ) || ! is_array( $demo_data ) ) ) {
+				wp_send_json_error(
+					array(
+						'message'       => __( 'The template data received from the server is empty or invalid. Please try again.', 'astra-sites' ),
+						'code'          => '500',
+						'response_code' => $code,
+					)
+				);
+			}
 
 			if ( 200 === $code ) {
 				$class_list = isset( $demo_data['class_list'] ) ? $demo_data['class_list'] : array();
@@ -1122,6 +1190,16 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 				);
 			}
 
+			// Restrict type to known REST route segments so a crafted value cannot control the remote API URL path.
+			if ( ! in_array( $type, array( 'site-pages', 'astra-blocks', 'pages' ), true ) ) {
+				wp_send_json_error(
+					array(
+						'message' => __( 'Invalid request type.', 'astra-sites' ),
+						'code'    => 'Error',
+					)
+				);
+			}
+
 			$api_args = apply_filters(
 				'astra_sites_api_params', array(
 					'url' => site_url(),
@@ -1180,6 +1258,19 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 			$demo_data = json_decode( wp_remote_retrieve_body( $request ), true );
 
 			if ( 200 === $code ) {
+				// Bound the per-id option storage so an edit_posts caller can't create unlimited options: keep a capped FIFO registry of ids and drop the oldest beyond the cap.
+				$stored_ids   = get_option( 'astra_sites_elementor_data_ids', array() );
+				$stored_ids   = is_array( $stored_ids ) ? array_values( array_diff( $stored_ids, array( $id ) ) ) : array();
+				$stored_ids[] = $id;
+				$overflow     = count( $stored_ids ) - 25;
+				if ( $overflow > 0 ) {
+					$evicted_ids = array_slice( $stored_ids, 0, $overflow );
+					$stored_ids  = array_slice( $stored_ids, $overflow );
+					foreach ( $evicted_ids as $evicted_id ) {
+						delete_option( 'astra_sites_import_elementor_data_' . (int) $evicted_id );
+					}
+				}
+				update_option( 'astra_sites_elementor_data_ids', $stored_ids, 'no' );
 				update_option( 'astra_sites_import_elementor_data_' . $id, $demo_data, 'no' );
 				wp_send_json_success( $demo_data );
 			}
@@ -1227,7 +1318,7 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 
 			$id = isset( $_POST['id'] ) ? absint( $_POST['id'] ) : '';
 
-			delete_option( 'astra_sites_import_elementor_data_' . $id );
+			self::drop_elementor_data_id( $id );
 
 			wp_send_json_success();
 		}
@@ -1410,7 +1501,7 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 			do_action( 'astra_sites_process_single', $new_page_id );
 
 			// Flush the object when import is successful.
-			delete_option( 'astra_sites_import_elementor_data_' . $id );
+			self::drop_elementor_data_id( $id );
 
 			wp_send_json_success(
 				array(
@@ -1457,6 +1548,29 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 		}
 
 		/**
+		 * Allowlist the stock image CDN hosts used by the image sideload handlers.
+		 *
+		 * Registered on the global `astra_sites_valid_url` and
+		 * `zipwp_images_allowed_hosts` filters so both handlers share one list.
+		 *
+		 * @since 4.7.7
+		 * @param array<int, string> $hosts Valid hosts.
+		 * @return array<int, string>
+		 */
+		public function add_valid_image_hosts( $hosts ) {
+			return array_merge(
+				(array) $hosts,
+				array(
+					'images.pexels.com',
+					'cdn.pixabay.com',
+					'pixabay.com',
+					'images.unsplash.com',
+					'plus.unsplash.com',
+				)
+			);
+		}
+
+		/**
 		 * Download and save the image in the media library.
 		 *
 		 * @since  2.0.0
@@ -1475,6 +1589,10 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 
 			if ( false === $url ) {
 				wp_send_json_error( __( 'Need to send URL of the image to be downloaded', 'astra-sites' ) );
+			}
+
+			if ( ! astra_sites_is_valid_url( $url ) ) {
+				wp_send_json_error( __( 'Invalid image URL.', 'astra-sites' ) );
 			}
 
 			$image  = '';
@@ -1977,7 +2095,7 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 				'astra_sites_localize_vars',
 				array(
 					'subscribed'                         => get_user_meta( get_current_user_ID(), 'astra-sites-subscribed', true ),
-					'debug'                              => defined( 'WP_DEBUG' ) ? true : false,
+					'debug'                              => defined( 'WP_DEBUG' ) && WP_DEBUG,
 					'isPro'                              => defined( 'ASTRA_PRO_SITES_NAME' ) ? true : false,
 					'isWhiteLabeled'                     => Astra_Sites_White_Label::get_instance()->is_white_labeled(),
 					'whiteLabelName'                     => Astra_Sites_White_Label::get_instance()->get_white_label_name(),
@@ -2532,11 +2650,38 @@ if ( ! class_exists( 'Astra_Sites' ) ) :
 		}
 
 		/**
+		 * Delete a stored Elementor demo-data option and prune its id from the FIFO registry.
+		 *
+		 * @since 4.7.12
+		 * @param int|string $id Demo id.
+		 * @return void
+		 */
+		private static function drop_elementor_data_id( $id ) {
+			if ( empty( $id ) ) {
+				return;
+			}
+			delete_option( 'astra_sites_import_elementor_data_' . $id );
+			$stored_ids = get_option( 'astra_sites_elementor_data_ids', array() );
+			if ( is_array( $stored_ids ) && ! empty( $stored_ids ) ) {
+				$filtered = array_values( array_diff( $stored_ids, array( $id ) ) );
+				if ( count( $filtered ) !== count( $stored_ids ) ) {
+					update_option( 'astra_sites_elementor_data_ids', $filtered, 'no' );
+				}
+			}
+		}
+
+		/**
 		 * Register module required js on elementor's action.
 		 *
 		 * @since 2.0.0
+		 * @return void
 		 */
 		public function register_widget_scripts() {
+
+			// The panel's insert flow calls required_plugins(), which is manage_options-gated; don't offer the UI to users who can't use it.
+			if ( ! current_user_can( 'manage_options' ) ) {
+				return;
+			}
 
 			$page_builders = self::get_instance()->get_page_builders();
 			$has_elementor = false;

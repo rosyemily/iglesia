@@ -49,7 +49,8 @@ class Receipt_Generator {
 		if ( ! empty( $existing_relative ) ) {
 			$existing_path = self::relative_to_path( Helper::get_string_value( $existing_relative ) );
 
-			if ( $existing_path && file_exists( $existing_path ) ) {
+			// is_file() so a directory can never be served as a cached receipt.
+			if ( $existing_path && is_file( $existing_path ) ) {
 				return $existing_path;
 			}
 		}
@@ -112,30 +113,9 @@ class Receipt_Generator {
 		Pdf_Utils::ensure_receipts_dir();
 
 		$receipts_dir     = Pdf_Utils::get_receipts_dir();
-		$default_filename = sprintf( 'suredonation-receipt-%d-%s.pdf', $donation_id, wp_generate_password( 8, false ) );
+		$default_filename = self::generate_storage_filename();
 
-		/**
-		 * Filter the receipt PDF filename.
-		 *
-		 * The default filename carries a random suffix; the receipts directory
-		 * is access-protected, but the suffix keeps individual filenames
-		 * unguessable as defense in depth. The filtered value is passed through
-		 * sanitize_file_name() and forced to a .pdf extension; an empty result
-		 * falls back to the default.
-		 *
-		 * @param string                    $default_filename Generated filename.
-		 * @param array<string, mixed>      $donation         Donation data.
-		 * @param array<string, mixed>|null $donor            Donor data.
-		 * @since 1.5.0
-		 */
-		$filename = apply_filters( 'suredonation_receipt_filename', $default_filename, $donation, $donor );
-		$filename = sanitize_file_name( Helper::get_string_value( $filename ) );
-
-		if ( '' === $filename ) {
-			$filename = $default_filename;
-		} elseif ( 'pdf' !== strtolower( pathinfo( $filename, PATHINFO_EXTENSION ) ) ) {
-			$filename .= '.pdf';
-		}
+		$filename = self::resolve_storage_filename( $default_filename, $donation, $donor );
 
 		$filepath = $receipts_dir . '/' . $filename;
 
@@ -181,6 +161,89 @@ class Receipt_Generator {
 	}
 
 	/**
+	 * Build the opaque on-disk filename for a receipt.
+	 *
+	 * 128 bits of lowercase hex and nothing else. The name is sized as a
+	 * capability token rather than as a collision-avoidance suffix, because on
+	 * servers that ignore the receipts directory's .htaccess it is the only
+	 * thing standing between a request and a document carrying the donor's
+	 * name, email and amount. Lowercase keeps the entropy honest on
+	 * case-insensitive filesystems (macOS, Windows), where a mixed-case name
+	 * collapses to a much smaller space than it appears to occupy.
+	 *
+	 * @return string
+	 * @since 1.5.1
+	 */
+	private static function generate_storage_filename() {
+		try {
+			$token = bin2hex( random_bytes( 16 ) );
+		} catch ( \Exception $e ) {
+			// random_bytes() only throws when the platform has no CSPRNG at all.
+			// Be honest about the fallback: wp_rand() reaches for random_int()
+			// first, which draws on the same source that just failed, so it lands
+			// on its seeded md5/mt_rand stream -- salted and not trivially
+			// predictable, but not cryptographic either. A host in that state
+			// cannot keep any secret; a receipt name is the least of it.
+			$token = strtolower( wp_generate_password( 32, false ) );
+		}
+
+		return 'sd-receipt-' . $token . '.pdf';
+	}
+
+	/**
+	 * Get the filename a donor sees when a receipt is delivered.
+	 *
+	 * Deliberately separate from the name on disk: the stored file is named
+	 * for unguessability, while the delivered copy is named for the person
+	 * reading it. Used for the email attachment name and for the
+	 * Content-Disposition of any authenticated download.
+	 *
+	 * @param array<string, mixed> $donation Donation data. Carries donor_name and
+	 *                                       donor_email, so no separate donor record
+	 *                                       is needed to build a donor-facing name.
+	 * @return string
+	 * @since 1.5.1
+	 */
+	public static function get_download_filename( $donation ) {
+		$donation_id      = Helper::get_integer_value( $donation['id'] ?? 0 );
+		$default_filename = $donation_id > 0
+			? sprintf( 'donation-receipt-%d.pdf', $donation_id )
+			: 'donation-receipt.pdf';
+
+		/**
+		 * Filter the filename a donor sees when a receipt is delivered.
+		 *
+		 * This never names anything on disk -- it is the name attached to the
+		 * email and sent as Content-Disposition -- so it is free to carry
+		 * donor-facing detail such as a receipt number.
+		 *
+		 * Deliberately NOT shaped like the storage name any more. That one
+		 * collapses interior dots to guarantee a single extension, because it
+		 * names a file inside a web-accessible directory; this one only ever
+		 * becomes a Content-Disposition value or an email attachment key, never
+		 * a path, so it keeps whatever dots the filter supplied and a filtered
+		 * "x.php" stays "x.php.pdf". Nothing here touches a filesystem, and the
+		 * name still ends in .pdf, so the OS treats it as one.
+		 *
+		 * @param string               $default_filename Default download filename.
+		 * @param array<string, mixed> $donation         Donation data.
+		 * @since 1.5.1
+		 */
+		$filename = apply_filters( 'suredonation_receipt_download_filename', $default_filename, $donation );
+		$filename = sanitize_file_name( Helper::get_string_value( $filename ) );
+
+		if ( '' === $filename ) {
+			return $default_filename;
+		}
+
+		if ( 'pdf' !== strtolower( pathinfo( $filename, PATHINFO_EXTENSION ) ) ) {
+			$filename .= '.pdf';
+		}
+
+		return $filename;
+	}
+
+	/**
 	 * Whether a receipt should be generated or served for a donation.
 	 *
 	 * @param array<string, mixed> $donation Donation data.
@@ -210,13 +273,23 @@ class Receipt_Generator {
 	 * name/email/address, so an erasure must remove the file from disk, not just
 	 * the database columns.
 	 *
+	 * A path that fails containment is refused rather than deleted, and still
+	 * reports true: the caller's row should not be blocked forever by a
+	 * pointer this function will never act on, and refusing to touch the file
+	 * is the safe half of the trade.
+	 *
 	 * @since 1.2.0
 	 * @param string $relative_path Relative path within the uploads directory.
-	 * @return bool True when no file remains (deleted or never existed), false when it survived deletion.
+	 * @return bool True when this function will do nothing further with the path (file removed, never existed, or refused as out of bounds), false when the file survived deletion.
 	 */
 	public static function delete_receipt( $relative_path ) {
 		$filepath = self::relative_to_path( $relative_path );
 
+		// file_exists() here, is_file() below, and the asymmetry is deliberate:
+		// PHPStan narrows a repeated identical call, so guarding with is_file()
+		// makes the post-delete is_file() read as always-false to it. The two
+		// answers only differ for a directory named *.pdf, and that returns true
+		// either way (nothing that is a file remains), so nothing is lost.
 		if ( false === $filepath || ! file_exists( $filepath ) ) {
 			return true;
 		}
@@ -320,13 +393,16 @@ class Receipt_Generator {
 		$donor_name          = esc_html( '' !== $donation_donor_name ? $donation_donor_name : Helper::get_string_value( $donor['name'] ?? '' ) );
 		$donor_email         = esc_html( Helper::get_string_value( $donor['email'] ?? '' ) );
 		$payment_status      = esc_html( ucfirst( Helper::get_string_value( $donation['payment_status'] ?? '' ) ) );
-		$payment_method      = esc_html( ucfirst( Helper::get_string_value( $donation['gateway'] ?? '' ) ) );
+		$payment_method      = esc_html( Helper::get_payment_method_label( Helper::get_string_value( $donation['gateway'] ?? '' ) ) );
 		$transaction_id      = esc_html( Helper::get_string_value( $donation['transaction_id'] ?? '' ) );
 		$currency            = Helper::get_string_value( $donation['currency'] ?? 'USD' );
-		$total               = Helper::get_float_value( $donation['amount'] ?? 0 );
-		$fees_covered        = Helper::get_float_value( $donation['fees_covered'] ?? 0 );
-		$amount              = $total - $fees_covered;
-		$date                = Helper::get_string_value( $donation['created_at'] ?? '' );
+		// `amount` is the charged total on one gateway and the base gift on
+		// another, so the base has to be derived from the charged figure rather
+		// than from the column, or PayPal's receipt reads a fee too low.
+		$total        = Donations::get_charged_amount( $donation );
+		$fees_covered = Helper::get_float_value( $donation['fees_covered'] ?? 0 );
+		$amount       = $total - $fees_covered;
+		$date         = Helper::get_string_value( $donation['created_at'] ?? '' );
 
 		if ( ! empty( $date ) ) {
 			$date_format    = Helper::get_string_value( get_option( 'date_format' ) );
@@ -436,8 +512,12 @@ class Receipt_Generator {
 	/**
 	 * Convert a relative path to an absolute file path.
 	 *
+	 * Refuses any value that does not resolve to a plain file inside the
+	 * receipts directory, so a pointer that ever became attacker-influenced
+	 * cannot reach an arbitrary path through either consumer.
+	 *
 	 * @param string $relative_path Relative path within the uploads directory.
-	 * @return string|false Absolute file path or false.
+	 * @return string|false Absolute file path inside the receipts directory, or false.
 	 * @since 1.0.0
 	 */
 	private static function relative_to_path( $relative_path ) {
@@ -445,8 +525,187 @@ class Receipt_Generator {
 			return false;
 		}
 
-		$upload_dir = wp_upload_dir();
+		// Everything below is containment for a value this function does not
+		// own. The column is written only by generate() today, and nothing
+		// sanitizes it on the way into the database, so the stored string is
+		// trusted purely because no write path currently exposes it. Both
+		// consumers are destructive if that ever stops being true: this feeds
+		// wp_delete_file() on every donation delete, and get_or_generate()
+		// hands the resolved path to the donor-facing receipt download. Check
+		// it here, once, rather than relying on every future caller.
+		$normalized = wp_normalize_path( (string) $relative_path );
 
-		return $upload_dir['basedir'] . '/' . $relative_path;
+		// A null byte truncates the path inside the C filesystem calls.
+		if ( false !== strpos( $normalized, "\0" ) ) {
+			return false;
+		}
+
+		// A literal backslash, refused on the raw value before anything else
+		// reads it. Normalization treats it as a separator, so the checks below
+		// would measure a different path from the one this function returns, and
+		// the realpath comparison would normalize it back again. No value the
+		// generator has ever written contains one: the stored string is built
+		// with '/' and sanitize_file_name() strips '\' from the filename.
+		if ( false !== strpos( (string) $relative_path, '\\' ) ) {
+			return false;
+		}
+
+		// Traversal, in any position. This does not stand alone: a segment such
+		// as '.. ' is not matched here, and Windows strips trailing spaces
+		// during path canonicalisation. The realpath() cross-check below is
+		// what covers those, so do not remove it as redundant.
+		if ( preg_match( '#(^|/)\.\.(/|$)#', $normalized ) ) {
+			return false;
+		}
+
+		// Already absolute: a POSIX root, a Windows drive, or a stream wrapper
+		// such as phar:// or http://. None can be a relative receipt path.
+		if ( 0 === strpos( $normalized, '/' ) || preg_match( '#^[a-zA-Z]:/#', $normalized ) || preg_match( '#^[a-zA-Z][a-zA-Z0-9+.-]*://#', $normalized ) ) {
+			return false;
+		}
+
+		// One wp_upload_dir() call feeds both sides. The upload_dir filter runs
+		// on every call, so fetching twice lets a filter that varies its answer
+		// desynchronise the candidate from the directory it is measured against.
+		$upload_dir   = wp_upload_dir();
+		$base_dir     = wp_normalize_path( $upload_dir['basedir'] );
+		$receipts_dir = $base_dir . '/suredonation/receipts';
+		$candidate    = wp_normalize_path( $base_dir . '/' . $normalized );
+
+		// Receipts live in exactly one directory. With traversal already
+		// refused above, a prefix test is a containment test.
+		if ( 0 !== strpos( $candidate, $receipts_dir . '/' ) ) {
+			return false;
+		}
+
+		// Inside the directory is not enough: it also holds the .htaccess,
+		// index.php and web.config that ensure_receipts_dir() writes to keep it
+		// from being served. Resolving one of those would let a delete strip
+		// the directory's protection and expose every donor receipt, which is a
+		// worse outcome than the arbitrary delete this containment exists to
+		// stop. Every name the generator can produce ends in .pdf.
+		$basename = basename( $normalized );
+		if ( '' === $basename || 0 === strpos( $basename, '.' ) || ! preg_match( '#\.pdf\z#i', $basename ) ) {
+			return false;
+		}
+
+		// Built from the raw value, because this is what the function returns
+		// and therefore what the callers act on. Keeping the returned string
+		// byte-identical to the old behaviour matters (get_or_generate() hands
+		// it back and it is compared), but the realpath check below has to
+		// measure that same string: normalization turns a literal backslash
+		// into a separator, so checking only the normalized form would leave a
+		// symlink named with one unexamined.
+		$filepath = $upload_dir['basedir'] . '/' . $relative_path;
+
+		// A symlink can still point out of the directory, and realpath() is the
+		// only thing that sees it. It resolves to false when the file is not
+		// there yet, which is a normal state for both callers, so only an
+		// existing file is cross-checked. Both sides are resolved so that a
+		// symlinked uploads directory, which is common when media sits on
+		// another volume, does not cause a false refusal.
+		$real_path = realpath( $filepath );
+		if ( false !== $real_path ) {
+			$real_dir = realpath( $receipts_dir );
+			if ( false === $real_dir || 0 !== strpos( wp_normalize_path( $real_path ), wp_normalize_path( $real_dir ) . '/' ) ) {
+				return false;
+			}
+		}
+
+		return $filepath;
+	}
+
+	/**
+	 * Resolve the filename the receipt is stored under on disk.
+	 *
+	 * Extracted so the normalisation rules below are testable without
+	 * rendering a PDF, which needs mPDF present.
+	 *
+	 * @param string                    $default_filename Generated opaque filename.
+	 * @param array<string, mixed>      $donation         Donation data.
+	 * @param array<string, mixed>|null $donor            Donor data.
+	 * @return string Filename ending in exactly one .pdf extension.
+	 * @since 1.5.1
+	 */
+	private static function resolve_storage_filename( $default_filename, $donation, $donor ) {
+		/**
+		 * Filter the receipt PDF filename ON DISK.
+		 *
+		 * This is not the name anyone receives: donors get the file under
+		 * {@see self::get_download_filename()}, so the stored name deliberately
+		 * carries no donation id, no configured prefix and no donor data -- only
+		 * randomness. The receipts directory denies direct access through
+		 * .htaccess, but servers that ignore it (nginx, IIS) serve the file as a
+		 * static asset, which leaves this name as the only thing gating it. Treat
+		 * a filtered value as a capability token and keep it unguessable.
+		 *
+		 * The filtered value is passed through sanitize_file_name() -- which
+		 * strips path separators and collapses '..' -- and forced to a .pdf
+		 * extension; an empty result falls back to the default.
+		 *
+		 * @param string                    $default_filename Generated filename.
+		 * @param array<string, mixed>      $donation         Donation data.
+		 * @param array<string, mixed>|null $donor            Donor data.
+		 * @since 1.5.0
+		 * @since 1.5.1 Names only the file on disk. To name the copy a donor
+		 *              receives, use {@see 'suredonation_receipt_download_filename'}.
+		 */
+		$filename = apply_filters( 'suredonation_receipt_filename', $default_filename, $donation, $donor );
+
+		// This is the call that makes the value safe: it strips path separators
+		// and null bytes and collapses '..', so everything after it works on a
+		// bare filename. It also normalises before the two tests below, which is
+		// what keeps a filter's intended stem — "receipt.pdf " still ends in
+		// .pdf once trimmed, and so resolves to receipt.pdf rather than
+		// receipt-pdf.pdf.
+		//
+		// There is a second sanitize_file_name() inside the else. Measured
+		// against 35 filtered values, including traversal, null bytes and bare
+		// extension words, it changes no outcome's safety — the single-extension
+		// guarantee comes from this call plus the dot collapse plus the appended
+		// .pdf. What it does change is the name: it is why a stem left as a bare
+		// extension word comes back as unnamed-file-exe.pdf instead of exe.pdf.
+		// It is kept as defence in depth on a name that lands in a
+		// web-accessible directory; the tests pin both effects.
+		$filename = sanitize_file_name( Helper::get_string_value( $filename ) );
+
+		if ( '' === $filename ) {
+			$filename = $default_filename;
+		} else {
+			// Force exactly one extension, and make it .pdf. Appending to the
+			// filtered value produced a double extension — a filter returning
+			// "x.php" landed on disk as "x.php.pdf", which sanitize_file_name()
+			// does not underscore (it early-returns for a two-part name) and
+			// which some Apache configurations still hand to the PHP handler on
+			// the strength of the inner extension. Stripping only the last
+			// segment is not enough either: "x.php.pdf" would survive intact.
+			//
+			// So a trailing .pdf is dropped first — that is the normal case, and
+			// the currently-released Pro's filter returns exactly that shape —
+			// then every remaining dot is removed and one .pdf added back. That
+			// is safe for this value specifically: it names the file on disk
+			// only, is
+			// documented as a capability token rather than anything a donor
+			// sees, and the default is already dot-free (sd-receipt-<hex>). The
+			// donor-facing name comes from get_download_filename() and is
+			// untouched by this.
+			// Order matters, and getting it wrong is what the first attempt at
+			// this did. sanitize_file_name() *re-inserts* an extension when the
+			// name it is given has none — it runs
+			// wp_check_filetype( 'test.' . $filename ), so a bare 'exe' comes
+			// back as 'unnamed-file.exe'. Collapsing the dots first therefore
+			// handed core a token it turned back into a two-part name, and
+			// 'exe.pdf' landed as 'unnamed-file.exe.pdf': two extensions, from
+			// the very code meant to guarantee one.
+			//
+			// So sanitize first, collapse whatever dots that leaves, and make
+			// .pdf the genuinely last operation on a dot-free token.
+			$filename = (string) preg_replace( '/\.pdf$/i', '', $filename );
+			$filename = sanitize_file_name( $filename );
+			$filename = str_replace( '.', '-', $filename );
+			$filename = '' === $filename ? $default_filename : $filename . '.pdf';
+		}
+
+		return $filename;
 	}
 }

@@ -10,6 +10,7 @@ namespace SureDonation\Inc;
 use SureDonation\Inc\API\Settings_API;
 use SureDonation\Inc\Database\Tables\Donations;
 use SureDonation\Inc\Emails\Email_Handler;
+use SureDonation\Inc\Field_Validation;
 use SureDonation\Inc\Payments\Payment_Helper;
 
 // Exit if accessed directly.
@@ -37,6 +38,73 @@ class Helper {
 	 * @since 0.0.1
 	 */
 	public const SUREDONATION_CAMPAIGN_META_KEY = '_suredonation_campaign_meta';
+
+	/**
+	 * Opening tags that end foreign content inside an inline SVG.
+	 *
+	 * The HTML specification's "in foreign content" breakout list, which
+	 * WordPress 7.2's sanitizer also uses (could_escape_foreign_content() in
+	 * wp-includes/kses.php). normalize_inline_svg() stops at these. `<font>`
+	 * only breaks out with a color, face or size attribute, so it's handled
+	 * separately.
+	 *
+	 * @var string[]
+	 * @since 1.7.5
+	 */
+	private const SVG_BREAKOUT_TAGS = [
+		'B',
+		'BIG',
+		'BLOCKQUOTE',
+		'BODY',
+		'BR',
+		'CENTER',
+		'CODE',
+		'DD',
+		'DIV',
+		'DL',
+		'DT',
+		'EM',
+		'EMBED',
+		'H1',
+		'H2',
+		'H3',
+		'H4',
+		'H5',
+		'H6',
+		'HEAD',
+		'HR',
+		'I',
+		'IMG',
+		'LI',
+		'LISTING',
+		'MENU',
+		'META',
+		'NOBR',
+		'OL',
+		'P',
+		'PRE',
+		'RUBY',
+		'S',
+		'SMALL',
+		'SPAN',
+		'STRONG',
+		'STRIKE',
+		'SUB',
+		'SUP',
+		'TABLE',
+		'TT',
+		'U',
+		'UL',
+		'VAR',
+	];
+
+	/**
+	 * Deepest SVG element nesting normalize_inline_svg() balances. Deeper SVG
+	 * is left unchanged.
+	 *
+	 * @since 1.7.5
+	 */
+	private const MAX_SVG_DEPTH = 512;
 
 	/**
 	 * Default campaign meta values.
@@ -218,7 +286,7 @@ class Helper {
 	 * @param array<int|string, mixed> $blocks Parsed blocks (parse_blocks output).
 	 * @param string                   $target Block name to look for.
 	 * @return bool
-	 * @since 1.4.0
+	 * @since 1.5.1
 	 */
 	public static function block_tree_contains( $blocks, $target ) {
 		foreach ( $blocks as $block ) {
@@ -253,6 +321,24 @@ class Helper {
 			return '';
 		}
 			return '';
+	}
+
+	/**
+	 * Neutralise shortcode delimiters in already-escaped output.
+	 *
+	 * HTML escaping (esc_html(), wp_kses_post()) keeps `[` and `]`, so visitor
+	 * supplied text printed by a block that renders inside post content would
+	 * be executed by the_content's do_shortcode() (priority 11, after do_blocks()
+	 * at 9). The numeric entities display as the same literal brackets. The
+	 * zero-padded form is the one wp_kses_normalize_entities() produces and the
+	 * one unescape_invalid_shortcodes() never turns back into a bracket.
+	 *
+	 * @param string $html Escaped markup.
+	 * @return string Markup with every `[` and `]` replaced by its entity.
+	 * @since 1.7.2
+	 */
+	public static function escape_shortcode_delimiters( $html ) {
+		return str_replace( [ '[', ']' ], [ '&#091;', '&#093;' ], $html );
 	}
 
 	/**
@@ -324,6 +410,71 @@ class Helper {
 	}
 
 	/**
+	 * Capability map for the plugin's post types (donation forms and campaigns).
+	 *
+	 * Every primitive write capability resolves to `manage_options`, the
+	 * capability that gates every SureDonation screen, REST route and meta
+	 * field, including core's `/wp/v2/<post-type>` routes. Pass with
+	 * `map_meta_cap => true` so the meta
+	 * capabilities (`edit_post`, `delete_post`, `publish_post`, ...) keep their
+	 * ownership and status logic. `read` stays `read`, so published campaigns
+	 * remain readable. Core maps `wp_template` the same way, except that it
+	 * also locks `read` (to `edit_theme_options`); campaigns must stay public.
+	 * Sites that want to delegate access can still change the map through
+	 * core's `register_post_type_args` filter.
+	 *
+	 * @return array<string, string> Primitive capability => required capability.
+	 * @since 1.7.2
+	 */
+	public static function get_post_type_capabilities() {
+		$capabilities = [];
+
+		foreach (
+			[
+				'create_posts',
+				'edit_posts',
+				'edit_others_posts',
+				'edit_private_posts',
+				'edit_published_posts',
+				'publish_posts',
+				'delete_posts',
+				'delete_others_posts',
+				'delete_private_posts',
+				'delete_published_posts',
+				'read_private_posts',
+			] as $primitive
+		) {
+			$capabilities[ $primitive ] = 'manage_options';
+		}
+
+		$capabilities['read'] = 'read';
+
+		return $capabilities;
+	}
+
+	/**
+	 * Whether the current user can manage the plugin's forms and campaigns:
+	 * the capability the form post type maps `edit_posts` to. Use this, never
+	 * a generic `edit_posts` check, to decide who sees editor-only notices.
+	 *
+	 * Reads the registered post type object, so a site that remaps the
+	 * capabilities through `register_post_type_args` gets notices that agree
+	 * with what the post type allows; falls back to the default map before
+	 * the post type is registered.
+	 *
+	 * @return bool
+	 * @since 1.7.2
+	 */
+	public static function current_user_can_edit_forms() {
+		$post_type  = get_post_type_object( \SureDonation\Inc\Post_Types\Donation_Form::POST_TYPE );
+		$capability = $post_type instanceof \WP_Post_Type && is_string( $post_type->cap->edit_posts ?? null )
+			? $post_type->cap->edit_posts
+			: self::get_post_type_capabilities()['edit_posts'];
+
+		return self::current_user_can( $capability );
+	}
+
+	/**
 	 * Join an array of strings into a single string, filtering out empty values.
 	 *
 	 * @param array<string> $strings Array of strings to join.
@@ -352,14 +503,28 @@ class Helper {
 	 * Recursively processes all blocks and generates slugs for those that
 	 * don't have one set. Ensures all slugs are unique within the form.
 	 *
-	 * @param array<mixed>  $blocks  The blocks to process.
-	 * @param array<string> $slugs   Array of existing slugs (keyed by block_id).
-	 * @param bool          $updated Whether any blocks were updated.
-	 * @param string        $prefix  Optional prefix for nested blocks.
+	 * @param array<mixed>       $blocks   The blocks to process.
+	 * @param array<string>      $slugs    Array of existing slugs (keyed by block_id).
+	 * @param bool               $updated  Whether any blocks were updated.
+	 * @param string             $prefix   Optional prefix for nested blocks.
+	 * @param array<string>|null $reserved Every slug already present anywhere in the
+	 *                                     tree, collected once on the outermost call.
+	 *                                     Internal; callers pass null.
 	 * @return array{0: array<mixed>, 1: array<string>, 2: bool} Processed blocks, slugs, and updated flag.
 	 * @since 0.0.1
 	 */
-	public static function process_blocks( $blocks, $slugs = [], $updated = false, $prefix = '' ) {
+	public static function process_blocks( $blocks, $slugs = [], $updated = false, $prefix = '', $reserved = null ) {
+		// Uniqueness is checked against $slugs, which only accumulates blocks
+		// walked SO FAR — so a new block inserted ABOVE an existing one could
+		// mint a slug the later block already owns. Both then post under one
+		// key in donation_data['fields'] and one silently overwrites the other.
+		// Collecting the whole tree up front closes that; the walk below still
+		// adds each slug as it goes, so blocks minted in this pass are covered
+		// by $slugs while pre-existing ones are covered here.
+		if ( null === $reserved ) {
+			$reserved = self::collect_existing_slugs( $blocks );
+		}
+
 		if ( ! is_array( $blocks ) ) {
 			return [ [], $slugs, $updated ];
 		}
@@ -371,7 +536,7 @@ class Helper {
 			if ( ! isset( $block['blockName'] ) || ! is_string( $block['blockName'] ) || strpos( $block['blockName'], 'suredonation/' ) !== 0 ) {
 				// Process inner blocks if any.
 				if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
-					[ $blocks[ $index ]['innerBlocks'], $slugs, $updated ] = self::process_blocks( $block['innerBlocks'], $slugs, $updated, $prefix );
+					[ $blocks[ $index ]['innerBlocks'], $slugs, $updated ] = self::process_blocks( $block['innerBlocks'], $slugs, $updated, $prefix, $reserved );
 				}
 				continue;
 			}
@@ -388,14 +553,14 @@ class Helper {
 			) {
 				// Process inner blocks if any.
 				if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
-					[ $blocks[ $index ]['innerBlocks'], $slugs, $updated ] = self::process_blocks( $block['innerBlocks'], $slugs, $updated, $prefix );
+					[ $blocks[ $index ]['innerBlocks'], $slugs, $updated ] = self::process_blocks( $block['innerBlocks'], $slugs, $updated, $prefix, $reserved );
 				}
 				continue;
 			}
 
 			// Generate slug if empty.
 			if ( empty( $block['attrs']['slug'] ) ) {
-				$blocks[ $index ]['attrs']['slug'] = self::generate_unique_block_slug( $block, $slugs, $prefix );
+				$blocks[ $index ]['attrs']['slug'] = self::generate_unique_block_slug( $block, array_merge( $slugs, $reserved ), $prefix );
 				$updated                           = true;
 			}
 
@@ -410,12 +575,48 @@ class Helper {
 					$block['innerBlocks'],
 					$slugs,
 					$updated,
-					$blocks[ $index ]['attrs']['slug']
+					$blocks[ $index ]['attrs']['slug'],
+					$reserved
 				);
 			}
 		}
 
 		return [ $blocks, $slugs, $updated ];
+	}
+
+	/**
+	 * Collect every slug already present in a block tree.
+	 *
+	 * Walks inner blocks too, and deliberately ignores block_id: the result is
+	 * consumed only as a list of taken slug values by generate_unique_slug(),
+	 * so a block carrying a slug but no block_id still reserves its name.
+	 *
+	 * @param array<mixed> $blocks The blocks to scan.
+	 * @return array<string> Slugs already in use, as a flat list.
+	 * @since 1.7.0
+	 */
+	private static function collect_existing_slugs( $blocks ) {
+		if ( ! is_array( $blocks ) ) {
+			return [];
+		}
+
+		$found = [];
+
+		foreach ( $blocks as $block ) {
+			if ( ! is_array( $block ) ) {
+				continue;
+			}
+
+			if ( isset( $block['attrs']['slug'] ) && is_string( $block['attrs']['slug'] ) && '' !== $block['attrs']['slug'] ) {
+				$found[] = $block['attrs']['slug'];
+			}
+
+			if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
+				$found = array_merge( $found, self::collect_existing_slugs( $block['innerBlocks'] ) );
+			}
+		}
+
+		return $found;
 	}
 
 	/**
@@ -428,11 +629,21 @@ class Helper {
 	 * @since 0.0.1
 	 */
 	public static function generate_unique_block_slug( $block, $slugs, $prefix = '' ) {
-		$slug = is_string( $block['blockName'] ?? '' ) ? str_replace( 'suredonation/', '', $block['blockName'] ) : '';
+		$from_block_name = is_string( $block['blockName'] ?? '' ) ? str_replace( 'suredonation/', '', $block['blockName'] ) : '';
+		$slug            = $from_block_name;
 
 		// Use label if available.
 		if ( ! empty( $block['attrs']['label'] ) && is_string( $block['attrs']['label'] ) ) {
 			$slug = sanitize_title( $block['attrs']['label'] );
+
+			// A non-Latin label (Japanese, Chinese, Cyrillic) percent-encodes
+			// through sanitize_title() into something like "%e6%8d%90%e8%b5%a0",
+			// which is unreadable as a {field_<slug>} smart tag and awkward as a
+			// CSV column header. Fall back to the block name for a stable ASCII
+			// slug. Matches how SureForms handles the same case.
+			if ( false !== strpos( $slug, '%' ) ) {
+				$slug = $from_block_name;
+			}
 		}
 
 		// Add prefix for nested blocks.
@@ -519,6 +730,26 @@ class Helper {
 	}
 
 	/**
+	 * Every active plugin's path, including network-activated ones.
+	 *
+	 * A network-activated plugin is not in a subsite's active_plugins, and the
+	 * plugins callers look for this way - SMTP, caching - are exactly the kind a
+	 * network administrator activates once for every site.
+	 *
+	 * @since 1.7.3
+	 * @return array<int,string> Plugin paths relative to the plugins directory.
+	 */
+	public static function get_active_plugin_paths() {
+		$active_plugins = (array) get_option( 'active_plugins', [] );
+
+		if ( is_multisite() ) {
+			$active_plugins = array_merge( $active_plugins, array_keys( (array) get_site_option( 'active_sitewide_plugins', [] ) ) );
+		}
+
+		return array_values( array_filter( array_map( [ self::class, 'get_string_value' ], $active_plugins ) ) );
+	}
+
+	/**
 	 * Per-IP rate limiter for public (unauthenticated) submission endpoints.
 	 *
 	 * Uses a short-lived transient bucket keyed by action + client IP to
@@ -575,52 +806,72 @@ class Helper {
 	public static function get_allowed_form_html() {
 		// Note: data-* wildcard doesn't work in wp_kses, so we list each data attribute explicitly.
 		$common_data_attrs = [
-			'data-block-id'                    => true,
-			'data-form-id'                     => true,
-			'data-gateway'                     => true,
-			'data-stripe-key'                  => true,
-			'data-currency'                    => true,
-			'data-payment-mode'                => true,
-			'data-amount-type'                 => true,
-			'data-fixed-amount'                => true,
-			'data-payment-type'                => true,
-			'data-customer-name-field'         => true,
-			'data-customer-email-field'        => true,
-			'data-nonce'                       => true,
-			'data-variable-amount-field'       => true,
-			'data-minimum-amount'              => true,
-			'data-subscription-plan-name'      => true,
-			'data-subscription-interval'       => true,
-			'data-subscription-billing-cycles' => true,
-			'data-currency-symbol'             => true,
-			'data-message-format'              => true,
-			'data-payment-methods'             => true,
-			'data-payment-available'           => true,
-			'data-method'                      => true,
-			'data-slug'                        => true,
-			'data-required'                    => true,
-			'data-fee-percentage'              => true,
-			'data-fee-fixed'                   => true,
-			'data-fee-mode'                    => true,
-			'data-gateway-fees'                => true,
-			'data-invalid-email-msg'           => true,
-			'data-invalid-url-msg'             => true,
-			'data-sd-mask'                     => true,
-			'data-custom-sd-mask'              => true,
+			'data-block-id'                           => true,
+			'data-form-id'                            => true,
+			'data-gateway'                            => true,
+			'data-stripe-key'                         => true,
+			'data-stripe-locale'                      => true,
+			'data-currency'                           => true,
+			'data-payment-mode'                       => true,
+			'data-amount-type'                        => true,
+			'data-fixed-amount'                       => true,
+			'data-payment-type'                       => true,
+			'data-customer-name-field'                => true,
+			'data-customer-email-field'               => true,
+			'data-nonce'                              => true,
+			'data-variable-amount-field'              => true,
+			'data-minimum-amount'                     => true,
+			'data-subscription-plan-name'             => true,
+			'data-subscription-interval'              => true,
+			'data-subscription-billing-cycles'        => true,
+			// Dual-mode ("both") payment block: per-choice amount configuration read by
+			// the chooser when the donor switches between one-time and recurring.
+			'data-original-payment-type'              => true,
+			'data-default-payment-choice'             => true,
+			'data-one-time-amount-type'               => true,
+			'data-one-time-fixed-amount'              => true,
+			'data-one-time-minimum-amount'            => true,
+			'data-one-time-variable-amount-field'     => true,
+			'data-subscription-amount-type'           => true,
+			'data-subscription-fixed-amount'          => true,
+			'data-subscription-minimum-amount'        => true,
+			'data-subscription-variable-amount-field' => true,
+			'data-currency-symbol'                    => true,
+			'data-message-format'                     => true,
+			'data-payment-methods'                    => true,
+			'data-payment-available'                  => true,
+			'data-method'                             => true,
+			'data-slug'                               => true,
+			'data-required'                           => true,
+			'data-fee-percentage'                     => true,
+			'data-fee-fixed'                          => true,
+			'data-fee-mode'                           => true,
+			'data-gateway-fees'                       => true,
+			'data-invalid-email-msg'                  => true,
+			'data-invalid-url-msg'                    => true,
+			'data-sd-mask'                            => true,
+			'data-custom-sd-mask'                     => true,
 			// Dropdown (tom-select) field.
-			'data-multiple'                    => true,
-			'data-searchable'                  => true,
-			'data-preselected'                 => true,
-			'data-min-selection'               => true,
-			'data-max-selection'               => true,
-			'data-placeholder'                 => true,
+			'data-multiple'                           => true,
+			'data-searchable'                         => true,
+			'data-preselected'                        => true,
+			'data-min-selection'                      => true,
+			'data-max-selection'                      => true,
+			'data-placeholder'                        => true,
+			// Currency switcher: the hook free fires inside the amount block is
+			// echoed into markup this allowlist then filters, so an extension's
+			// attributes have to be named here or the control renders inert.
+			'data-sd-currency-switcher'               => true,
+			'data-sd-currency-select'                 => true,
+			'data-currencies'                         => true,
+			'data-base-currency'                      => true,
 			// Phone (intl-tel-input) field.
-			'data-default-country'             => true,
-			'data-auto-country'                => true,
-			'data-enable-country-filter'       => true,
-			'data-country-filter-type'         => true,
-			'data-include-countries'           => true,
-			'data-exclude-countries'           => true,
+			'data-default-country'                    => true,
+			'data-auto-country'                       => true,
+			'data-enable-country-filter'              => true,
+			'data-country-filter-type'                => true,
+			'data-include-countries'                  => true,
+			'data-exclude-countries'                  => true,
 		];
 
 		$allowed = [
@@ -635,6 +886,11 @@ class Helper {
 					'aria-atomic'     => true,
 					'aria-hidden'     => true,
 					'aria-labelledby' => true,
+					'aria-label'      => true,
+					// The dual-mode payment chooser hides the inactive amount panel with
+					// `hidden`; without it here kses strips the attribute and both panels
+					// render at once.
+					'hidden'          => true,
 				],
 				$common_data_attrs
 			),
@@ -682,6 +938,8 @@ class Helper {
 					'aria-describedby' => true,
 					'aria-required'    => true,
 					'aria-hidden'      => true,
+					// Payment-type chooser radios point at the amount panel they reveal.
+					'aria-controls'    => true,
 				],
 				$common_data_attrs
 			),
@@ -882,18 +1140,18 @@ class Helper {
 	/**
 	 * Get the nonce action string for a donation form.
 	 *
-	 * Shared between block render, shortcode render, and donation handler
-	 * to ensure the nonce action is always consistent.
+	 * Shared between block render and shortcode render to ensure the nonce
+	 * action is always consistent.
 	 *
 	 * @param int $campaign_id Campaign ID (0 for standalone forms).
 	 * @return string Nonce action string.
 	 * @since 1.0.0
 	 */
 	public static function get_donation_nonce_action( $campaign_id ) {
-		// Note: This nonce is used by the generic donation-handler.php (form POST flow).
-		// Stripe and Offline AJAX handlers use a separate fixed nonce action
-		// 'suredonation_donation_form' generated in payment-markup.php — these are
-		// intentionally different nonce paths (form POST vs payment AJAX).
+		// Note: This nonce is printed in the form markup but no longer verified; the
+		// legacy form POST handler that checked it was removed (#537). Stripe and
+		// Offline AJAX handlers use a separate fixed nonce action
+		// 'suredonation_donation_form' generated in payment-markup.php.
 		return $campaign_id ? 'suredonation_donation_' . $campaign_id : 'suredonation_donation_standalone';
 	}
 
@@ -926,21 +1184,42 @@ class Helper {
 			: esc_html__( 'Thank you for your donation!', 'suredonation' );
 
 		return [
-			'ajaxUrl'              => admin_url( 'admin-ajax.php' ),
-			'confirmationType'     => $confirmation_type,
-			'successTitle'         => esc_html__( 'Thank You!', 'suredonation' ),
-			'successMessage'       => wp_kses_post( self::get_string_value( $success_message ) ),
+			'ajaxUrl'                => admin_url( 'admin-ajax.php' ),
+			'confirmationType'       => $confirmation_type,
+			'successTitle'           => esc_html__( 'Thank You!', 'suredonation' ),
+			'successMessage'         => self::kses_post_svg_safe( $success_message ),
 			// Shown when payment succeeded at the gateway but our server-side
 			// finalize did not complete; the webhook will finalize it, so the
 			// donor must not be prompted to pay again.
-			'processingMessage'    => esc_html__( 'Payment received. We are finalizing your donation and will email you a confirmation shortly. Please do not pay again.', 'suredonation' ),
-			'redirectUrl'          => ! empty( $redirect_url ) ? esc_url( self::get_string_value( $redirect_url ) ) : '',
-			'submissionAction'     => $data['submission_action'],
+			'processingMessage'      => esc_html__( 'Payment received. We are finalizing your donation and will email you a confirmation shortly. Please do not pay again.', 'suredonation' ),
+			// Shown when the card form itself could not be rendered — almost
+			// always because the connected Stripe account is not allowed to
+			// charge cards. Deliberately says nothing about the account: the
+			// cause is the site's to fix, and the gateway's own wording would
+			// put its account state on a public page.
+			'cardUnavailableMessage' => esc_html__( 'Card payments are unavailable right now. Please choose another payment method or contact the site owner.', 'suredonation' ),
+			'redirectUrl'            => ! empty( $redirect_url ) ? esc_url( self::get_string_value( $redirect_url ) ) : '',
+			'submissionAction'       => $data['submission_action'],
 			// translators: %s: formatted fee amount with currency symbol.
-			'feeIncludesText'      => __( '(includes %s processing fee)', 'suredonation' ),
-			'amountPlaceholder'    => __( 'Complete the form to view the amount.', 'suredonation' ),
+			'feeIncludesText'        => __( '(includes %s processing fee)', 'suredonation' ),
+			'amountPlaceholder'      => __( 'Complete the form to view the amount.', 'suredonation' ),
+			// Shown when a failed recurring confirmation forces the Stripe
+			// Payment Element to rebuild after switching to one-time — see
+			// StripeGateway.updatePaymentType(). Assigned via textContent
+			// (GatewayBase.showError()), which doesn't decode HTML entities,
+			// so this must not be esc_html__() or an apostrophe in
+			// translation would render as the literal "&#039;".
+			'reenterCardMessage'     => __( 'Please re-enter your card details to continue.', 'suredonation' ),
 			// Currency symbol placement for client-side amount/fee formatting.
-			'currencySignPosition' => Payment_Helper::get_currency_sign_position(),
+			'currencySignPosition'   => Payment_Helper::get_currency_sign_position(),
+			// Whether the browser should report donation failures. A hint only:
+			// this is localized into HTML a page cache can hold for a full TTL,
+			// so the endpoint re-checks the setting itself and this flag exists
+			// only to keep a site that switched logging off from making the
+			// request at all. wp_localize_script() stringifies booleans, so this
+			// arrives as "1" or "" and must be read for truthiness, never
+			// compared against true.
+			'loggingEnabled'         => Debug_Log::is_enabled(),
 		];
 	}
 
@@ -1094,6 +1373,16 @@ class Helper {
 							'tag'   => '{refund_amount}',
 							'title' => __( 'Refund Amount', 'suredonation' ),
 						],
+						[
+							'tag'      => '{form_fields}',
+							'title'    => __( 'Form Fields', 'suredonation' ),
+							// Resolves to a block-level receipt card. The editor
+							// offers this same list for Subject, From Name and
+							// Reply-To, all of which are run through
+							// process_smart_tags() — inserting it there would put
+							// raw markup in a mail header. Body editor only.
+							'bodyOnly' => true,
+						],
 					],
 				],
 				[
@@ -1168,7 +1457,7 @@ class Helper {
 		 * resolve for a free-only site.
 		 *
 		 * @param array<int, array<string, mixed>> $groups Grouped tag definitions.
-		 * @since 1.4.0
+		 * @since 1.5.1
 		 */
 		$grouped = apply_filters( 'suredonation_email_smart_tag_groups', $smart_tags['email_grouped'] );
 
@@ -1213,15 +1502,35 @@ class Helper {
 	public static function get_payment_method_label( $gateway ) {
 		switch ( $gateway ) {
 			case 'paypal':
-				return __( 'PayPal', 'suredonation' );
+				$label = __( 'PayPal', 'suredonation' );
+				break;
 			case 'manual':
 			case 'offline':
-				return __( 'Offline Donation', 'suredonation' );
+				$label = __( 'Offline Donation', 'suredonation' );
+				break;
 			case 'stripe':
-				return __( 'Stripe', 'suredonation' );
+				$label = __( 'Stripe', 'suredonation' );
+				break;
 			default:
-				return ucwords( str_replace( [ '_', '-' ], ' ', (string) $gateway ) );
+				$label = ucwords( str_replace( [ '_', '-' ], ' ', (string) $gateway ) );
+				break;
 		}
+
+		/**
+		 * Filters the display label for a payment gateway.
+		 *
+		 * Lets a gateway SureDonation does not ship name itself on the
+		 * donation screen, receipts, emails and exports, instead of the
+		 * humanised slug.
+		 *
+		 * @param string $label   Display label.
+		 * @param string $gateway Gateway slug.
+		 * @since 1.7.4
+		 */
+		$filtered = apply_filters( 'suredonation_payment_method_label', $label, $gateway );
+
+		// A filter returning something that is not a string keeps the default.
+		return is_string( $filtered ) ? $filtered : $label;
 	}
 
 	/**
@@ -1366,6 +1675,110 @@ class Helper {
 	}
 
 	/**
+	 * Translate a stored checkbox value for display.
+	 *
+	 * Checkbox fields persist the canonical, untranslated tokens in
+	 * Field_Validation::CHECKBOX_VALUES so the stored column stays comparable
+	 * across locales and survives an export/re-import. Anything shown to a human
+	 * runs through here; the CSV export deliberately does not, so the exported
+	 * column keeps the canonical token.
+	 *
+	 * Values that are not a checkbox token are returned untouched, so this is
+	 * safe to apply to a mixed field set.
+	 *
+	 * @param string $value Stored field value.
+	 * @return string Display value.
+	 * @since 1.5.1
+	 */
+	public static function format_checkbox_field_value( $value ) {
+		$value = self::get_string_value( $value );
+
+		switch ( $value ) {
+			case Field_Validation::CHECKBOX_VALUES['yes']:
+				return _x( 'Yes', 'checkbox field value', 'suredonation' );
+			case Field_Validation::CHECKBOX_VALUES['no']:
+				return _x( 'No', 'checkbox field value', 'suredonation' );
+			default:
+				return $value;
+		}
+	}
+
+	/**
+	 * Render the donation's submitted form fields as receipt rows.
+	 *
+	 * The values persisted under donation_data['fields'] (see
+	 * Donations::set_submitted_fields) already surface on the entry screen and
+	 * in exports; this renders the same set for the email templates, behind the
+	 * {form_fields} smart tag. Returns '' when the donation has none, so a
+	 * template carrying the tag is unchanged for forms with no extra fields.
+	 *
+	 * SECURITY: the return value is substituted into email HTML by the
+	 * {form_fields} smart tag, and that tag is exempt from the escaping pass in
+	 * Email_Handler::process_smart_tags() because core tags are compared by value
+	 * and left alone. The esc_html() calls below are therefore the only thing
+	 * between donor-submitted text and an admin's mailbox — both the label and
+	 * the value must stay escaped here. See the regression test in
+	 * tests/unit/inc/test-helper.php.
+	 *
+	 * @param array<mixed> $fields Stored fields as label/value/group entries.
+	 * @return string Rendered markup, or '' when there is nothing to show.
+	 * @since 1.5.1
+	 */
+	public static function render_submitted_fields( $fields ) {
+		if ( empty( $fields ) || ! is_array( $fields ) ) {
+			return '';
+		}
+
+		$rows_html = '';
+		foreach ( $fields as $field ) {
+			if ( ! is_array( $field ) ) {
+				continue;
+			}
+
+			$label = self::get_string_value( $field['label'] ?? '' );
+			$value = self::format_checkbox_field_value( $field['value'] ?? '' );
+			$group = self::get_string_value( $field['group'] ?? '' );
+
+			if ( '' === $label && '' === $value ) {
+				continue;
+			}
+
+			// Sub-fields (e.g. the Address block's parts) are stored with their
+			// parent block's label as the group; prefix it so "Street Address"
+			// reads as "Address: Street Address" rather than losing its context.
+			if ( '' !== $group ) {
+				// str_replace (not sprintf) because the format is translator
+				// editable and this runs inside the gateway webhook handlers — a
+				// stray literal % would make sprintf throw a ValueError on PHP 8,
+				// 500 the webhook and trigger gateway retries. Same rule as
+				// Field_Validation's message formatting.
+				$label = str_replace(
+					[ '%1$s', '%2$s' ],
+					[ $group, $label ],
+					/* translators: 1: parent field label, 2: sub-field label. */
+					_x( '%1$s: %2$s', 'parent field label: sub-field label', 'suredonation' )
+				);
+			}
+
+			$rows_html .= sprintf(
+				'<div class="sd-receipt-row"><span class="sd-receipt-row__label">%1$s</span><span class="sd-receipt-row__value">%2$s</span></div>',
+				esc_html( $label ),
+				esc_html( $value )
+			);
+		}
+
+		if ( '' === $rows_html ) {
+			return '';
+		}
+
+		return sprintf(
+			'<div class="sd-receipt-card"><h3 class="sd-receipt-card__title">%1$s</h3><div class="sd-receipt-rows">%2$s</div></div>',
+			esc_html__( 'Form Details', 'suredonation' ),
+			$rows_html
+		);
+	}
+
+	/**
 	 * Default confirmation message template (receipt layout with smart tags).
 	 *
 	 * @return string Message HTML template.
@@ -1439,13 +1852,255 @@ class Helper {
 			// neither, and the tag map already renders a missing value as empty.
 			'subscription_id'       => $donation['subscription_id'] ?? '',
 			'subscription_interval' => $stored['subscription_interval'] ?? '',
+			// Submitted form fields, so {field_<slug>} resolves on the thank-you
+			// screen as well as in emails. Lifted from the same decoded JSON
+			// column as the interval above.
+			'fields'                => isset( $stored['fields'] ) && is_array( $stored['fields'] ) ? $stored['fields'] : [],
 		];
 
 		$campaign = $campaign_id ? get_post( $campaign_id ) : null;
 
 		$rendered = Email_Handler::process_smart_tags( $template, $donation_data, $campaign );
 
-		return wp_kses_post( $rendered );
+		return self::kses_post_svg_safe( $rendered );
+	}
+
+	/**
+	 * Sanitize author-supplied HTML with wp_kses_post(), keeping the content
+	 * that follows an inline SVG.
+	 *
+	 * From WordPress 7.2, wp_kses() parses with the HTML API and removes
+	 * everything from an inline `<svg>` to the end of the content when the SVG's
+	 * child elements are not explicitly closed, for example `<path d="…">`
+	 * followed by `</svg>`. Browsers and the legacy parser accept that markup.
+	 * The SVG is balanced first (see normalize_inline_svg()), then
+	 * wp_kses_post() runs on the result, so the return value is always
+	 * wp_kses_post() output.
+	 *
+	 * Safe to use as a REST `sanitize_callback`: arguments after the first are
+	 * ignored.
+	 *
+	 * @param mixed $content HTML to sanitize. Non-string values are converted with get_string_value().
+	 * @return string Sanitized HTML.
+	 * @since 1.7.5
+	 */
+	public static function kses_post_svg_safe( $content ) {
+		return wp_kses_post( self::normalize_inline_svg( self::get_string_value( $content ) ) );
+	}
+
+	/**
+	 * Close the unclosed child elements of each inline SVG in an HTML string.
+	 *
+	 * Inside an SVG, a closing tag such as `</g>` or `</svg>` also closes any
+	 * SVG children still open above the element it matches (the HTML
+	 * specification's "any other end tag" rule for foreign content). The
+	 * WordPress 7.2 sanitizer instead stops at the first closing tag that doesn't
+	 * match the most recently opened element. This method makes those implicit
+	 * closes explicit by inserting the missing closing tags, which keeps the
+	 * element tree a browser builds.
+	 *
+	 * Only markup between `<svg>` and its matching `</svg>` changes, and only when
+	 * it is unbalanced. Balanced or self-closed SVG, and all markup outside SVG,
+	 * is returned byte for byte. An SVG is left unchanged when it is never
+	 * closed, nests deeper than MAX_SVG_DEPTH, or contains an HTML element that
+	 * ends foreign content (such as `<p>`), an element inside `<foreignObject>`,
+	 * `<desc>` or `<title>`, or a closing tag that matches no open SVG element
+	 * (it may close an HTML ancestor). The 7.2 sanitizer stops at all of these
+	 * too. Processing stops at that SVG; earlier SVGs stay balanced.
+	 *
+	 * Runs in linear time: each element is pushed and popped once.
+	 *
+	 * This does not sanitize. Always pass the result through wp_kses() or
+	 * wp_kses_post(); kses_post_svg_safe() does both.
+	 *
+	 * Needs WordPress 6.7's WP_HTML_Tag_Processor::change_parsing_namespace().
+	 * On older versions the input is returned unchanged; their kses doesn't
+	 * truncate anyway.
+	 *
+	 * @param mixed $html HTML that may contain inline SVG. Non-strings are returned unchanged.
+	 * @return mixed The HTML with each inline SVG's elements balanced.
+	 * @phpstan-return ($html is string ? string : mixed)
+	 * @since 1.7.5
+	 */
+	public static function normalize_inline_svg( $html ) {
+		if (
+			! is_string( $html )
+			|| false === stripos( $html, '<svg' )
+			|| ! method_exists( 'WP_HTML_Tag_Processor', 'change_parsing_namespace' )
+		) {
+			return $html;
+		}
+
+		$processor = new \WP_HTML_Tag_Processor( $html );
+		$get_span  = self::get_svg_span_reader( $processor );
+
+		$output    = '';
+		$copied_to = 0;
+
+		/**
+		 * The SVG elements open in the SVG being scanned: upper-case tag name
+		 * and the closing tag to insert for it.
+		 *
+		 * @var array<int, array{0:string,1:string}> $stack
+		 */
+		$stack      = [];
+		$svg_start  = 0;
+		$svg_buffer = '';
+		$svg_copied = 0;
+		$changed    = false;
+
+		while ( $processor->next_token() ) {
+			if ( '#tag' !== $processor->get_token_type() ) {
+				continue;
+			}
+
+			$name      = (string) $processor->get_tag();
+			$is_closer = $processor->is_tag_closer();
+
+			if ( empty( $stack ) ) {
+				if ( 'SVG' !== $name || $is_closer || $processor->has_self_closing_flag() ) {
+					continue;
+				}
+
+				/**
+				 * Token span from the bound reader.
+				 *
+				 * @var array{0:int,1:int}|null $span
+				 */
+				$span = $get_span();
+				if ( null === $span ) {
+					break;
+				}
+
+				$processor->change_parsing_namespace( 'svg' );
+				$stack      = [ [ 'SVG', '</svg>' ] ];
+				$svg_start  = $span[0];
+				$svg_buffer = '';
+				$svg_copied = $span[0];
+				$changed    = false;
+				continue;
+			}
+
+			/**
+			 * Token span from the bound reader.
+			 *
+			 * @var array{0:int,1:int}|null $span
+			 */
+			$span = $get_span();
+			if ( null === $span || self::svg_token_needs_bail( $processor, $name, $is_closer, $stack ) ) {
+				break;
+			}
+
+			[ $start, $length ] = $span;
+
+			if ( ! $is_closer ) {
+				if ( ! $processor->has_self_closing_flag() ) {
+					if ( count( $stack ) >= self::MAX_SVG_DEPTH ) {
+						break;
+					}
+					$stack[] = [ $name, '</' . $processor->get_qualified_tag_name() . '>' ];
+				}
+				continue;
+			}
+
+			// Find the open element this closer matches, innermost first. The
+			// usual case, a matching top element, is found immediately.
+			$match = count( $stack ) - 1;
+			while ( $match >= 0 && $stack[ $match ][0] !== $name ) {
+				--$match;
+			}
+
+			$svg_buffer .= substr( $html, $svg_copied, $start - $svg_copied );
+			$svg_copied  = $start;
+
+			if ( $match < 0 ) {
+				// A closer with no open SVG element may close an HTML ancestor
+				// and end the SVG; leave that to the sanitizer.
+				break;
+			}
+
+			// Close the elements still open above the matched one, innermost
+			// first, then pop the matched element itself.
+			for ( $top = count( $stack ) - 1; $top > $match; $top-- ) {
+				$open = array_pop( $stack );
+				if ( null !== $open ) {
+					$svg_buffer .= $open[1];
+					$changed     = true;
+				}
+			}
+			array_pop( $stack );
+
+			if ( empty( $stack ) ) {
+				$svg_buffer .= substr( $html, $svg_copied, $start + $length - $svg_copied );
+				if ( $changed ) {
+					$output   .= substr( $html, $copied_to, $svg_start - $copied_to ) . $svg_buffer;
+					$copied_to = $start + $length;
+				}
+				$processor->change_parsing_namespace( 'html' );
+			}
+		}
+
+		return $output . substr( $html, $copied_to );
+	}
+
+	/**
+	 * Build a reader for the byte offset and length of the processor's current token.
+	 *
+	 * The reader bookmarks the token and reads the bookmark's span, which the
+	 * HTML API keeps in a protected property. WordPress 7.2's sanitizer reads
+	 * the same span from a subclass; binding a closure keeps this helper
+	 * private. The closure is built once per document and returns
+	 * `array{0:int,1:int}|null` (start and length).
+	 *
+	 * @param \WP_HTML_Tag_Processor $processor Processor to read from.
+	 * @return \Closure The bound reader.
+	 * @since 1.7.5
+	 */
+	private static function get_svg_span_reader( $processor ) {
+		return \Closure::bind(
+			function () {
+				if ( ! $this->set_bookmark( 'sd_svg' ) || ! isset( $this->bookmarks['sd_svg'] ) ) {
+					return null;
+				}
+				return [ (int) $this->bookmarks['sd_svg']->start, (int) $this->bookmarks['sd_svg']->length ];
+			},
+			$processor,
+			\WP_HTML_Tag_Processor::class
+		);
+	}
+
+	/**
+	 * Whether a tag inside an inline SVG stops normalize_inline_svg().
+	 *
+	 * True for HTML elements that end foreign content (SVG_BREAKOUT_TAGS, a
+	 * `<font>` with color/face/size, and the `</p>` and `</br>` closers), and for
+	 * any element inside an HTML integration point. WordPress 7.2's sanitizer
+	 * stops at the same tokens.
+	 *
+	 * @param \WP_HTML_Tag_Processor               $processor Processor positioned on the tag.
+	 * @param string                               $name      Upper-case tag name.
+	 * @param bool                                 $is_closer Whether the tag is a closing tag.
+	 * @param array<int, array{0:string,1:string}> $stack     Open SVG elements.
+	 * @return bool
+	 * @since 1.7.5
+	 */
+	private static function svg_token_needs_bail( $processor, $name, $is_closer, $stack ) {
+		if ( $is_closer ) {
+			return 'BR' === $name || 'P' === $name;
+		}
+
+		$top = end( $stack );
+		if ( false !== $top && in_array( $top[0], [ 'FOREIGNOBJECT', 'DESC', 'TITLE' ], true ) ) {
+			return true;
+		}
+
+		if ( 'FONT' === $name ) {
+			return null !== $processor->get_attribute( 'color' )
+				|| null !== $processor->get_attribute( 'face' )
+				|| null !== $processor->get_attribute( 'size' );
+		}
+
+		return in_array( $name, self::SVG_BREAKOUT_TAGS, true );
 	}
 
 	/**

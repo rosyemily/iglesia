@@ -10,6 +10,9 @@ namespace SpectraBlocks;
 use SpectraBlocks\FontManager;
 use SpectraBlocks\Traits\Singleton;
 use SpectraBlocks\Helpers\Core;
+use SpectraBlocks\Helpers\HtmlSanitizer;
+use SpectraBlocks\Extensions\ResponsiveControls\ViewportSupport;
+use SpectraBlocks\Extensions\ResponsiveControls;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -77,11 +80,11 @@ class AssetLoader {
 		add_filter( 'body_class', array( $this, 'add_zip_builder_body_class' ) );
 		add_filter( 'admin_body_class', array( $this, 'add_zip_builder_admin_body_class' ) );
 
-		// NOTE: the `<canvas>` KSES allowance is NOT registered here. It widens
-		// the allow-list for every `post`-context `wp_kses_post()` call on the
-		// request — comment text, widget text, any third party's — when only the
-		// content block's own call needs it. {@see self::with_canvas_allowed()}
-		// wraps that one call instead.
+		// NOTE: the imported-markup KSES allowance is NOT registered here. It
+		// widens the allow-list for every `post`-context `wp_kses_post()` call on
+		// the request — comment text, widget text, any third party's — when only
+		// the content block's own call needs it.
+		// {@see self::with_imported_markup_allowed()} wraps that one call instead.
 
 		// Import-marker meta (the body-class detector's source of truth) —
 		// registered so the importer can set it over REST at page-write time.
@@ -156,13 +159,16 @@ class AssetLoader {
 	}
 
 	/**
-	 * Frontend: allow the inert `<canvas>` tag through `wp_kses_post` while
-	 * rendering an imported (zip-built) singular view. WordPress' `post` KSES
-	 * context drops `<canvas>`, so the content block's `wp_kses_post( $text )`
-	 * strips a JS-drawn canvas (e.g. an imported hero visualization) before the
-	 * block's `spectraCustomJS` can draw on it. `<canvas>` is inert — no `src`,
-	 * no script, and `on*` handlers are stripped by KSES regardless — so this
-	 * only lets the element survive, adding no script-execution surface.
+	 * Frontend: allow the markup an imported (zip-built) singular view actually
+	 * renders through `wp_kses_post` — `<canvas>` and inert inline SVG.
+	 * WordPress' `post` KSES context has neither, so the content block's
+	 * `wp_kses_post( $text )` strips a JS-drawn canvas before the block's
+	 * `spectraCustomJS` can draw on it, and strips an icon's `<svg>` while
+	 * leaving the `<span>` around it — a filled box with no glyph.
+	 *
+	 * Everything added here is inert: no `src`, no script, no navigation, and
+	 * `on*` handlers are stripped by KSES regardless. The elements survive; no
+	 * script-execution surface comes with them.
 	 *
 	 * @since 1.0.0
 	 *
@@ -170,7 +176,7 @@ class AssetLoader {
 	 * @param string                     $context KSES context (e.g. `post`).
 	 * @return array<string, mixed>|mixed Possibly-extended tags.
 	 */
-	public static function allow_canvas_on_zip_built_pages( $tags, $context ) {
+	public static function allow_imported_markup_on_zip_built_pages( $tags, $context ) {
 		if ( 'post' !== $context || ! is_array( $tags ) ) {
 			return $tags;
 		}
@@ -197,11 +203,72 @@ class AssetLoader {
 			'aria-hidden' => true,
 		);
 
+		foreach ( self::imported_svg_tags() as $tag => $attrs ) {
+			$tags[ $tag ] = $attrs;
+		}
+
 		return $tags;
 	}
 
 	/**
-	 * Run `wp_kses_post()` on imported block text with `<canvas>` permitted.
+	 * Elements of the SVG allow-list that are NOT inert paint — they fetch
+	 * (`image`, `use`), navigate (`a`), carry raw CSS (`style`), or rewrite an
+	 * attribute after render (`animate*`, `set`, `mpath`, whose `attributeName`
+	 * can target `href`). `sanitize_svg()` can afford them because it validates
+	 * structure first and post-sweeps for `javascript:` / `on*`; this lane does
+	 * neither, so it takes only what draws.
+	 *
+	 * @since 1.0.6
+	 *
+	 * @var string[]
+	 */
+	private const SVG_NON_INERT_TAGS = array(
+		'a',
+		'image',
+		'use',
+		'style',
+		'script',
+		'foreignobject',
+		'animate',
+		'animatemotion',
+		'animatetransform',
+		'set',
+		'mpath',
+	);
+
+	/**
+	 * Inline-SVG tags an imported page may render: the plugin's one SVG
+	 * allow-list ({@see HtmlSanitizer::get_svg_allowed_tags()}) minus
+	 * {@see self::SVG_NON_INERT_TAGS} and minus every linking attribute.
+	 *
+	 * Derived, not hand-written — a second parallel list is how two sanitisers
+	 * drift apart.
+	 *
+	 * @since 1.0.6
+	 *
+	 * @return array<string, array<string, bool>> Tag => allowed attributes.
+	 */
+	private static function imported_svg_tags(): array {
+		$out = array();
+
+		foreach ( HtmlSanitizer::get_svg_allowed_tags() as $tag => $attrs ) {
+			if ( in_array( $tag, self::SVG_NON_INERT_TAGS, true ) || ! is_array( $attrs ) ) {
+				continue;
+			}
+
+			// No reference may leave the document. KSES protocol-filters `href`,
+			// but an imported icon has no reason to carry one at all.
+			unset( $attrs['href'], $attrs['xlink:href'] );
+
+			$out[ $tag ] = $attrs;
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Run `wp_kses_post()` on imported block text with the imported-markup
+	 * allowance (`<canvas>` + inert inline SVG) in force.
 	 *
 	 * The allowance is added and removed around THIS call only. Registering the
 	 * filter for the whole request widened the allow-list for every other
@@ -214,14 +281,18 @@ class AssetLoader {
 	 * @param string $text Raw block text.
 	 * @return string Sanitised HTML.
 	 */
-	public static function with_canvas_allowed( string $text ): string {
-		$allow = array( self::class, 'allow_canvas_on_zip_built_pages' );
+	public static function with_imported_markup_allowed( string $text ): string {
+		$allow = array( self::class, 'allow_imported_markup_on_zip_built_pages' );
 
 		add_filter( 'wp_kses_allowed_html', $allow, 10, 2 );
 		$out = wp_kses_post( $text );
 		remove_filter( 'wp_kses_allowed_html', $allow, 10 );
 
-		return $out;
+		// KSES lowercases attribute names; SVG's are case-sensitive (`viewBox`,
+		// `stdDeviation`, `gradientUnits`). Same restore the SVG lane runs, from
+		// the same table — without it a lowercased `viewbox` leaves every icon
+		// unscaled.
+		return HtmlSanitizer::restore_svg_camelcase_attrs( $out );
 	}
 
 	/**
@@ -377,9 +448,11 @@ class AssetLoader {
 	/**
 	 * Whether the CURRENT request is a singular view of an imported page.
 	 *
+	 * @since 1.0.10 Public, shared with InlineLeaf and the GBS engine.
+	 *
 	 * @return bool True when the queried object is a zip-built page.
 	 */
-	private static function is_imported_singular(): bool {
+	public static function is_imported_singular(): bool {
 		if ( ! is_singular() ) {
 			return false;
 		}
@@ -397,10 +470,12 @@ class AssetLoader {
 	 * filter added. Matched on the whitespace-delimited token so a longer class
 	 * that merely starts with the same prefix cannot pass.
 	 *
+	 * @since 1.0.10 Public, shared with InlineLeaf.
+	 *
 	 * @param array<string,mixed> $block Parsed block.
 	 * @return bool True when the marker is present.
 	 */
-	private static function has_no_block_gap_marker( $block ): bool {
+	public static function has_no_block_gap_marker( $block ): bool {
 		if ( ! is_array( $block ) || ! isset( $block['attrs'] ) || ! is_array( $block['attrs'] ) ) {
 			return false;
 		}
@@ -415,15 +490,18 @@ class AssetLoader {
 	/**
 	 * Whether a post was written by the importer.
 	 *
-	 * Result is memoised per post id — the strip filter runs once per container,
-	 * and a page carries many.
+	 * The canonical "this page came from Zip AI" check — the ERA importer sets
+	 * {@see self::IMPORTED_MARKER_META_KEY} on every page it writes. Public so
+	 * other components (e.g. the Zip AI editor notice) share one definition of
+	 * imported rather than each re-deriving it. Result is memoised per post id —
+	 * the strip filter runs once per container, and a page carries many.
 	 *
 	 * @since 1.0.6
 	 *
 	 * @param int $post_id Post to test.
 	 * @return bool True when the importer marked this post.
 	 */
-	private static function is_zip_built_page( int $post_id ): bool {
+	public static function is_zip_built_page( int $post_id ): bool {
 		static $cache = array();
 
 		if ( ! isset( $cache[ $post_id ] ) ) {
@@ -615,17 +693,61 @@ class AssetLoader {
 		$icon_chunks = Core::backend_load_font_awesome_icons();
 		$all_icons   = array_merge( ...$icon_chunks );
 
+		/*
+		 * `Singleton::instance()` is documented as returning `object`, so the call
+		 * has to be narrowed before the method is reached — otherwise static
+		 * analysis cannot see `get_media_queries()` on it. Narrowed rather than
+		 * suppressed: the weak return type is real, and an `instanceof` states the
+		 * expectation in code instead of hiding it in the analyser's config.
+		 */
+		$viewport_media_queries = array();
+		$viewport_pixels        = array(
+			'mobile' => 480,
+			'tablet' => 782,
+		);
+		$responsive_controls    = ResponsiveControls::instance();
+
+		if ( $responsive_controls instanceof ResponsiveControls ) {
+			$viewport_media_queries = $responsive_controls->get_media_queries();
+			$viewport_pixels        = $responsive_controls->get_viewport_breakpoint_pixels();
+		}
+
 		$localize = array(
-			'plugin_url'         => SPECTRA_BLOCKS_URL,
-			'is_rtl'             => is_rtl() ? '1' : '',
-			'spectra_pro_status' => $spectra_pro_status,
-			'current_post_id'    => get_the_ID(),
-			'home_url'           => home_url(),
-			'ajax_url'           => admin_url( 'admin-ajax.php' ),
-			'tablet_breakpoint'  => 1024,
-			'mobile_breakpoint'  => 767,
-			'wp_version'         => get_bloginfo( 'version' ),
-			'uagb_svg_icons'     => $all_icons,
+			'plugin_url'             => SPECTRA_BLOCKS_URL,
+			'is_rtl'                 => is_rtl() ? '1' : '',
+			'spectra_pro_status'     => $spectra_pro_status,
+			'current_post_id'        => get_the_ID(),
+			'home_url'               => home_url(),
+			'ajax_url'               => admin_url( 'admin-ajax.php' ),
+			// Band upper bounds in px, from the same resolver as the media
+			// queries below (core's viewport settings, else the fallback).
+			'tablet_breakpoint'      => $viewport_pixels['tablet'],
+			'mobile_breakpoint'      => $viewport_pixels['mobile'],
+			'wp_version'             => get_bloginfo( 'version' ),
+
+			/*
+			 * What the running WordPress can do with per-viewport block styles,
+			 * measured rather than inferred from `wp_version`. The editor picks
+			 * its responsive implementation from this, so both halves decide
+			 * from the same answer — see
+			 * `Extensions\ResponsiveControls\ViewportSupport`.
+			 */
+			'viewport_support'       => ViewportSupport::to_array(),
+
+			/*
+			 * The media queries core's viewport states actually band at, keyed
+			 * `base` / `@tablet` / `@mobile`.
+			 *
+			 * `tablet_breakpoint` and `mobile_breakpoint` above are these same bands
+			 * as numbers (upper bounds in px); they used to be Spectra's historical
+			 * 1024 / 767 regardless of what the site banded at.
+			 *
+			 * Resolved once by `ResponsiveControls::get_media_queries()`, which
+			 * delegates to `WP_Theme_JSON::get_viewport_media_queries()` where
+			 * core offers it, so PHP and the editor cannot disagree.
+			 */
+			'viewport_media_queries' => $viewport_media_queries,
+			'uagb_svg_icons'         => $all_icons,
 		);
 
 		wp_add_inline_script(
@@ -723,6 +845,14 @@ class AssetLoader {
 			wp_enqueue_script( 'spectra-blocks-swiper-script' );
 			wp_enqueue_script( 'spectra-blocks-modal-script' );
 		}
+
+		// The modal runtime (ESC / overlay-click close) is needed whenever a
+		// modal is on the page. It used to ship on every page via
+		// Modal::enqueue_block_assets(); that is now editor-only, so load it here
+		// when the modal block is actually present (see #736).
+		if ( has_block( 'spectra/modal' ) ) {
+			wp_enqueue_script( 'spectra-blocks-modal-script' );
+		}
 	}
 
 	/**
@@ -733,8 +863,71 @@ class AssetLoader {
 	 * @return void
 	 */
 	public function enqueue_extensions_frontend_assets() {
-		wp_enqueue_style( 'spectra-blocks-extensions-image-mask' );
-		wp_enqueue_style( 'spectra-blocks-extensions-z-index' );
+		// The editor needs both utilities available for live block previews, so
+		// keep loading them unconditionally there. On the frontend they used to
+		// ship on EVERY page even when nothing used them; enqueue each only when
+		// a block on the current page actually uses that extension.
+		//
+		// Scope limit: usage is read from the queried post's own content, so an
+		// extension applied only inside a template part or a query-loop item on
+		// an archive is not detected — an acceptable trade for not loading unused
+		// CSS site-wide, and the editor path stays unconditional regardless.
+		if ( is_admin() ) {
+			wp_enqueue_style( 'spectra-blocks-extensions-image-mask' );
+			wp_enqueue_style( 'spectra-blocks-extensions-z-index' );
+			return;
+		}
+
+		$post   = get_post();
+		$blocks = ( $post instanceof \WP_Post && '' !== $post->post_content ) ? parse_blocks( $post->post_content ) : array();
+
+		if ( self::blocks_use_extension( $blocks, 'image-mask' ) ) {
+			wp_enqueue_style( 'spectra-blocks-extensions-image-mask' );
+		}
+
+		if ( self::blocks_use_extension( $blocks, 'z-index' ) ) {
+			wp_enqueue_style( 'spectra-blocks-extensions-z-index' );
+		}
+	}
+
+	/**
+	 * Whether any block in a parsed tree uses the given attribute-driven
+	 * extension. Recurses into inner blocks. Mirrors the detection the CSS
+	 * generator uses ({@see Spectra_CSS_Generator::has_extension_usage()}) so
+	 * the utility stylesheet ships on exactly the pages its rules can match.
+	 *
+	 * @since 1.0.14
+	 *
+	 * @param array<int|string, array<string, mixed>> $blocks    Parsed blocks.
+	 * @param string                                  $extension Extension key ('image-mask' | 'z-index').
+	 * @return bool True when at least one block uses the extension.
+	 */
+	private static function blocks_use_extension( array $blocks, string $extension ): bool {
+		foreach ( $blocks as $block ) {
+			if ( ! is_array( $block ) ) {
+				continue;
+			}
+
+			$attrs = isset( $block['attrs'] ) && is_array( $block['attrs'] ) ? $block['attrs'] : array();
+
+			if ( 'image-mask' === $extension
+				&& 'core/image' === ( $block['blockName'] ?? '' )
+				&& ! empty( $attrs['spectraMask']['shape'] )
+				&& 'none' !== $attrs['spectraMask']['shape'] ) {
+				return true;
+			}
+
+			if ( 'z-index' === $extension && ! empty( $attrs['spectraZIndex'] ) ) {
+				return true;
+			}
+
+			if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] )
+				&& self::blocks_use_extension( $block['innerBlocks'], $extension ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

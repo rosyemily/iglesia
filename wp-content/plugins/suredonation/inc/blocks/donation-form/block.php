@@ -44,14 +44,33 @@ class Block extends Base {
 		$form_id = isset( $attributes['formId'] ) ? absint( Helper::get_string_value( $attributes['formId'] ) ) : 0;
 
 		if ( ! $form_id ) {
-			// Show message only to users who can edit posts.
-			if ( current_user_can( 'edit_posts' ) ) {
+			// Show message only to users who can manage donation forms.
+			if ( Helper::current_user_can_edit_forms() ) {
 				return '<div class="suredonation-notice">' . esc_html__( 'Please select a donation form in the block settings.', 'suredonation' ) . '</div>';
 			}
 			return '';
 		}
 
 		return $this->render_custom_form( $form_id, $attributes );
+	}
+
+	/**
+	 * Notice shown instead of the form when its campaign is not published.
+	 *
+	 * The editor canvas renders this block server-side, so whoever can edit the
+	 * campaign is told why the form is hidden (a bundled-template campaign starts
+	 * as a draft); visitors get the generic notice. Matches the shortcode.
+	 *
+	 * @param int $campaign_id Campaign post ID.
+	 * @return string Notice markup.
+	 * @since 1.7.3
+	 */
+	private function unpublished_campaign_notice( $campaign_id ) {
+		if ( $campaign_id && current_user_can( 'edit_post', $campaign_id ) ) {
+			return '<div class="suredonation-notice">' . esc_html__( 'This campaign is not published, so its donation form is hidden. Publish the campaign to show it.', 'suredonation' ) . '</div>';
+		}
+
+		return '<div class="suredonation-notice">' . esc_html__( 'This campaign is not available.', 'suredonation' ) . '</div>';
 	}
 
 	/**
@@ -91,7 +110,14 @@ class Block extends Base {
 			// above) so a draft/private campaign's details can't surface in the
 			// preview via a passed campaign ID.
 			if ( 'publish' !== $campaign->post_status ) {
-				return '<div class="suredonation-notice">' . esc_html__( 'This campaign is not available.', 'suredonation' ) . '</div>';
+				return $this->unpublished_campaign_notice( $campaign_id );
+			}
+
+			// The block may point a form at another campaign, but checkout always
+			// checks the form's own campaign; refuse here too so the form is never
+			// shown only to be rejected at payment.
+			if ( ! \SureDonation\Inc\Payments\Payment_Helper::is_form_campaign_published( $form_id ) ) {
+				return $this->unpublished_campaign_notice( Donation_Form::get_form_campaign_id( $form_id ) );
 			}
 
 			// Check campaign status.
@@ -115,7 +141,9 @@ class Block extends Base {
 		/**
 		 * Fires when a donation form is rendered on the frontend.
 		 *
-		 * Allows payment gateway extensions to enqueue their scripts (e.g., PayPal SDK).
+		 * Allows payment gateway extensions to enqueue their scripts and localize
+		 * their frontend configuration. Gateway SDKs whose URL depends on the
+		 * payment mode are loaded by the form script at runtime instead.
 		 *
 		 * @param int    $form_id      The donation form post ID.
 		 * @param string $form_content The form post content (blocks).

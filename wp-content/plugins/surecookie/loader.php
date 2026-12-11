@@ -9,16 +9,20 @@
 namespace SureCookie;
 
 use SureCookie\Admin\Analytics;
+use SureCookie\Admin\Live_Versions;
 use SureCookie\Admin\Menu;
 use SureCookie\Admin\Onboarding;
+use SureCookie\Admin\Post_States;
 use SureCookie\Admin\Rating_Notice;
 use SureCookie\Admin\Sync;
 use SureCookie\Core\Frontend as Frontend_App;
 use SureCookie\Core\Maintenance;
 use SureCookie\Inc\API\Init as API_Initializer;
 use SureCookie\Inc\Database\Init as DB_Initializer;
+use SureCookie\Inc\Functions\ConsentState;
 use SureCookie\Inc\Functions\Get;
 use SureCookie\Inc\Integrations\Init as Integrations_Initializer;
+use SureCookie\Inc\Integrations\Meta\Init as Meta_Signals;
 use SureCookie\Inc\Integrations\Wordpress\Init as Wordpress_Abilities_Initializer;
 use SureCookie\Inc\Modules\GoogleConsentMode\Actions as Gcm_Actions;
 use SureCookie\Inc\Modules\Init as Modules_Initiator;
@@ -112,7 +116,7 @@ class SureCookie_Loader {
 					// Re-add it after this specific error.
 					add_action(
 						'shutdown',
-						static function() use ( $collector ): void {
+						static function () use ( $collector ): void {
 							if ( ! has_action( 'doing_it_wrong_run', [ $collector, 'action_doing_it_wrong_run' ] ) ) {
 								add_action( 'doing_it_wrong_run', [ $collector, 'action_doing_it_wrong_run' ], 10, 3 );
 							}
@@ -203,6 +207,10 @@ class SureCookie_Loader {
 	 * @return void
 	 */
 	public function register_settings_dataset(): void {
+		// Early, and on plugins_loaded rather than init, so an add-on asking for a
+		// cookie name during a REST request gets this site's answer (#1347).
+		ConsentState::publish_cookie_names();
+
 		add_filter( 'surecookie_plugin_settings_dataset', [ Gcm_Actions::class, 'add_gcm_settings_to_dataset' ] );
 
 		// Priority 20 so every contributor has added its keys first; the
@@ -233,6 +241,13 @@ class SureCookie_Loader {
 			Wordpress_Abilities_Initializer::get_instance();
 		}
 
+		/*
+		 * Meta writes `_fbp` and queues its Conversions API events from the
+		 * integration it builds at init:10, so the hold has to be in place
+		 * before then; integrations auto-load at init:999.
+		 */
+		Meta_Signals::get_instance();
+
 		/* BSF Analytics */
 		Analytics::get_instance();
 
@@ -257,9 +272,12 @@ class SureCookie_Loader {
 		/* Initialize third-party integrations (Abilities API, etc.) */
 		Integrations_Initializer::get_instance();
 
+		Live_Versions::maybe_clear_cache();
+
 		if ( is_admin() ) {
 			/* Admin menu */
 			Menu::get_instance();
+			Post_States::get_instance();
 			Onboarding::get_instance();
 			Rating_Notice::get_instance();
 		} else {
@@ -286,6 +304,11 @@ class SureCookie_Loader {
 	 * @return void
 	 */
 	public function load_textdomain(): void {
+		// Registered before the catalog loads so the very first lookup can
+		// already fall back from a regional locale (de_CH) to the shipped
+		// base-language file (de_DE) - for free and Pro alike (issue #1034).
+		\SureCookie\Inc\Utils\Locale_Fallback::register();
+
 		load_plugin_textdomain( 'surecookie', false, dirname( SURECOOKIE_BASE ) . '/languages/' );
 	}
 

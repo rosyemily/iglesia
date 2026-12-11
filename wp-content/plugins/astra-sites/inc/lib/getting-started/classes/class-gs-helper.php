@@ -477,21 +477,22 @@ class GS_Helper {
 
 		if ( is_plugin_active( 'latepoint/latepoint.php' ) ) {
 			$action_items[] = [
-				'id'          => 'latepoint',
-				'title'       => __( 'Accept Appointments', 'astra-sites' ),
-				'description' => __( 'Streamline your booking process so clients can book and pay you with zero hassle.', 'astra-sites' ),
-				'category'    => 'sale-online',
-				'cta'         => [
+				'id'           => 'latepoint',
+				'title'        => __( 'Take Bookings Online', 'astra-sites' ),
+				'description'  => __( 'Let customers book and pay for your services online. Start with the setup wizard. It takes about 3 minutes.', 'astra-sites' ),
+				'category'     => 'booking',
+				'default_open' => true,
+				'cta'          => [
 					'type' => 'video',
 					'url'  => 'https://www.youtube-nocookie.com/embed/PJvWhxoetV8?modestbranding=1',
 				],
-				'steps'       => [
+				'steps'        => [
 					[
 						'id'        => 'add-service',
 						'completed' => false,
-						'title'     => __( 'Add Service', 'astra-sites' ),
+						'title'     => __( 'Complete setup wizard', 'astra-sites' ),
 						'cta'       => [
-							'url' => esc_url( $admin_url ) . 'admin.php?page=latepoint&route_name=services__index',
+							'url' => esc_url( $admin_url ) . 'admin.php?page=latepoint&route_name=wizard__setup',
 						],
 					],
 					[
@@ -679,6 +680,8 @@ class GS_Helper {
 		/**
 		 * Filter to modify the default action items.
 		 *
+		 * Set an item's `default_open` to true to expand it on load until all its steps are done.
+		 *
 		 * @since 1.0.0
 		 * @param array<int, array<string, mixed>> $action
 		 * @return array<int, array<string, mixed>>
@@ -700,6 +703,9 @@ class GS_Helper {
 			],
 			'sale-online' => [
 				'name' => __( 'Start Selling Online', 'astra-sites' ),
+			],
+			'booking'     => [
+				'name' => __( 'Set Up Your Free Booking System', 'astra-sites' ),
 			],
 			'level-up'    => [
 				'name' => __( 'Level Up Your Site', 'astra-sites' ),

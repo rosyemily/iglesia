@@ -11,6 +11,8 @@
 
 namespace SureCookie\Inc\Modules\ScriptBlocking;
 
+use SureCookie\Inc\Functions\Sanitize;
+use SureCookie\Inc\Modules\Services\Pattern_Kinds;
 use SureCookie\Inc\Traits\GetInstance;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -35,6 +37,13 @@ class Scan_Scripts {
 	private static ?array $cached_resources = null;
 
 	/**
+	 * Host-grouped pattern index, keyed by a hash of the pattern set.
+	 *
+	 * @var array<string, array<string, array<int, string>>>
+	 */
+	private static array $host_index_cache = [];
+
+	/**
 	 * Constructor.
 	 *
 	 * @since 0.0.0-alpha.2
@@ -52,11 +61,15 @@ class Scan_Scripts {
 	/**
 	 * Merge scan-detected resources into the known scripts dataset.
 	 *
-	 * @param array<string, array<string, mixed>> $scripts Known scripts by category.
+	 * @param mixed $scripts Expected array<string, array<string, mixed>> of known scripts by category.
 	 * @since 0.0.0-alpha.2
-	 * @return array<string, array<string, mixed>> Merged scripts.
+	 * @return mixed Merged scripts, or $scripts untouched.
 	 */
-	public function merge_scan_detected_resources( array $scripts ): array {
+	public function merge_scan_detected_resources( $scripts = [] ) {
+		if ( ! is_array( $scripts ) ) {
+			return $scripts;
+		}
+
 		$resources = $this->get_scanned_resources();
 
 		if ( empty( $resources ) ) {
@@ -87,6 +100,7 @@ class Scan_Scripts {
 	 */
 	public static function clear_cache(): void {
 		self::$cached_resources = null;
+		self::$host_index_cache = [];
 		Resource_Categories::clear_cache();
 	}
 
@@ -95,15 +109,24 @@ class Scan_Scripts {
 	 * script-scoped (or legacy bare-domain) exclusion.
 	 *
 	 * @since 1.3.0
-	 * @param bool   $skip     Whether the resource is already marked to skip.
-	 * @param string $src      The script src.
-	 * @param string $name     Matched service key.
-	 * @param string $category Matched service category.
-	 * @param string $pattern  Pattern that matched, for resources with no src.
+	 * Untyped by design: this is a public filter, so the incoming values are
+	 * whatever the previous callback returned. A boolean filter answers yes or
+	 * no, so unusable input is coerced rather than passed through.
+	 *
+	 * @param mixed $skip     Expected bool, whether the resource is already marked to skip.
+	 * @param mixed $src      Expected string, the script src.
+	 * @param mixed $name     Expected string, matched service key.
+	 * @param mixed $category Expected string, matched service category.
+	 * @param mixed $pattern  Expected string, pattern that matched, for resources with no src.
 	 * @return bool
 	 */
-	public function should_skip_excluded_script( bool $skip, string $src, string $name = '', string $category = '', string $pattern = '' ): bool {
-		return $this->should_skip_excluded_resource( $skip, $src, 'script', $pattern );
+	public function should_skip_excluded_script( $skip = false, $src = '', $name = '', $category = '', $pattern = '' ): bool {
+		return $this->should_skip_excluded_resource(
+			(bool) $skip,
+			is_string( $src ) ? $src : '',
+			'script',
+			is_string( $pattern ) ? $pattern : ''
+		);
 	}
 
 	/**
@@ -111,15 +134,22 @@ class Scan_Scripts {
 	 * iframe-scoped (or legacy bare-domain) exclusion.
 	 *
 	 * @since 1.3.0
-	 * @param bool   $skip     Whether the resource is already marked to skip.
-	 * @param string $src      The iframe src.
-	 * @param string $name     Matched service key.
-	 * @param string $category Matched service category.
-	 * @param string $pattern  Pattern that matched, for resources with no src.
+	 * Untyped by design: see should_skip_excluded_script().
+	 *
+	 * @param mixed $skip     Expected bool, whether the resource is already marked to skip.
+	 * @param mixed $src      Expected string, the iframe src.
+	 * @param mixed $name     Expected string, matched service key.
+	 * @param mixed $category Expected string, matched service category.
+	 * @param mixed $pattern  Expected string, pattern that matched, for resources with no src.
 	 * @return bool
 	 */
-	public function should_skip_excluded_iframe( bool $skip, string $src, string $name = '', string $category = '', string $pattern = '' ): bool {
-		return $this->should_skip_excluded_resource( $skip, $src, 'iframe', $pattern );
+	public function should_skip_excluded_iframe( $skip = false, $src = '', $name = '', $category = '', $pattern = '' ): bool {
+		return $this->should_skip_excluded_resource(
+			(bool) $skip,
+			is_string( $src ) ? $src : '',
+			'iframe',
+			is_string( $pattern ) ? $pattern : ''
+		);
 	}
 
 	/**
@@ -142,6 +172,44 @@ class Scan_Scripts {
 		}
 
 		return Resource_Categories::matches_excluded_any( [ $src, $pattern ], $kind );
+	}
+
+	/**
+	 * Whether a catalog host pattern already covers the URL this row was seen at.
+	 *
+	 * A host the catalog names (`b-cdn.net`) is already governed by its category, so a
+	 * row for one of its zones can only compete with that category. A path
+	 * (`facebook.com/tr`, `paypal.com/sdk`) governs just that file, and a row on the
+	 * same host is the only pattern for the rest of it, so it must survive (#1313).
+	 *
+	 * Public so the admin table resolves a row the same way the merge drops it.
+	 *
+	 * Patterns are indexed by host so a row tests two or three candidates
+	 * instead of the whole catalog. Measured on the shipped catalog, the naive
+	 * form cost 21.8ms per page because the filter runs several times per
+	 * request; this is 0.7ms.
+	 *
+	 * @since 1.5.0
+	 * @param array<string, mixed> $resource          Scanned resource row.
+	 * @param array<string, bool>  $existing_patterns Known-scripts pattern index.
+	 * @return bool
+	 */
+	public static function catalog_covers_observed_url( array $resource, array $existing_patterns ): bool {
+		// Iframe rows store the observed src, script rows the url.
+		$url = trim( (string) ( $resource['url'] ?? $resource['src'] ?? '' ) );
+
+		// Nothing observed to compare against, so the row still carries meaning.
+		if ( $url === '' ) {
+			return false;
+		}
+
+		foreach ( self::candidate_patterns( $existing_patterns, $url ) as $pattern ) {
+			if ( ! Blocker::names_path( $pattern ) && Entry_Match::matches( $pattern, $url ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -174,17 +242,31 @@ class Scan_Scripts {
 			return;
 		}
 
+		// Or if a catalog HOST already covers the URL this row was recorded from: the
+		// catalog's own category then governs that host. A catalog PATH (`paypal.com/sdk`)
+		// does not, because the scan keeps one sample URL per host, so dropping the row
+		// would leave the rest of the host with no pattern at all (#1313).
+		if ( self::catalog_covers_observed_url( $resource, $existing_patterns ) ) {
+			return;
+		}
+
 		// Ensure the category exists.
 		if ( ! isset( $scripts[ $category ] ) ) {
 			$scripts[ $category ] = [];
 		}
 
-		// Build a unique service key from the domain.
-		$service_key = 'scan_' . str_replace( [ '.', '-' ], '_', $domain );
+		// The host goes in verbatim, because this key is the only thing telling one scanned
+		// resource from another: collapsing `.` and `-` onto `_` filed `a-b.com` and `a.b.com`
+		// under one key, and the assignment below dropped whichever arrived first (#1613).
+		$service_key = 'scan_' . $domain;
 
-		// Add to the appropriate type array.
-		$entry = [
-			'label' => $resource['vendor'] ?? $domain,
+		// Add to the appropriate type array. The label is visitor-facing copy, so the
+		// domain fallback has to cover every way the scan says "no vendor": an empty
+		// string (`??` kept it, rendering "would connect to ."), a classifier
+		// placeholder like "Unknown", and a Unicode-blank that survives trim (#1429).
+		$vendor = Sanitize::vendor( $resource['vendor'] ?? '' );
+		$entry  = [
+			'label' => Sanitize::is_blank( $vendor ) ? $domain : $vendor,
 		];
 
 		if ( $type === 'iframes' ) {
@@ -194,6 +276,91 @@ class Scan_Scripts {
 		}
 
 		$scripts[ $category ][ $service_key ] = $entry;
+	}
+
+	/**
+	 * Catalog patterns worth testing against one URL: those claiming its host or
+	 * a parent of it, plus the host-less ones, which can match any path.
+	 *
+	 * @since 1.5.0
+	 * @param array<string, bool> $existing_patterns Known-scripts pattern index.
+	 * @param string              $url               Observed resource URL.
+	 * @return array<int, string>
+	 */
+	private static function candidate_patterns( array $existing_patterns, string $url ): array {
+		$index = self::patterns_by_host( $existing_patterns );
+		$host  = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+
+		$candidates = $index[''] ?? [];
+
+		while ( $host !== '' ) {
+			if ( ! empty( $index[ $host ] ) ) {
+				$candidates = array_merge( $candidates, $index[ $host ] );
+			}
+
+			$dot = strpos( $host, '.' );
+			if ( $dot === false ) {
+				break;
+			}
+
+			$host = substr( $host, $dot + 1 );
+		}
+
+		return $candidates;
+	}
+
+	/**
+	 * Group patterns by the host they claim, memoized for the request.
+	 *
+	 * @since 1.5.0
+	 * @param array<string, bool> $existing_patterns Known-scripts pattern index.
+	 * @return array<string, array<int, string>>
+	 */
+	private static function patterns_by_host( array $existing_patterns ): array {
+		$key = md5( (string) wp_json_encode( array_keys( $existing_patterns ) ) );
+
+		if ( isset( self::$host_index_cache[ $key ] ) ) {
+			return self::$host_index_cache[ $key ];
+		}
+
+		$index = [ '' => [] ];
+
+		foreach ( array_keys( $existing_patterns ) as $pattern ) {
+			$pattern                                   = (string) $pattern;
+			$index[ self::pattern_host( $pattern ) ][] = $pattern;
+		}
+
+		self::$host_index_cache[ $key ] = $index;
+
+		return $index;
+	}
+
+	/**
+	 * The host a pattern claims, or an empty string when it claims none.
+	 *
+	 * Mirrors how {@see Entry_Match} decides the same thing: a query or fragment
+	 * is an exact-URL claim, and a first segment without a dot is a path, not a
+	 * host.
+	 *
+	 * @since 1.5.0
+	 * @param string $pattern Catalog blocking pattern.
+	 * @return string
+	 */
+	private static function pattern_host( string $pattern ): string {
+		if ( strpbrk( $pattern, '?#' ) !== false || strpos( $pattern, '.' ) === false ) {
+			return '';
+		}
+
+		$first = strstr( $pattern, '/', true );
+		$first = $first === false ? $pattern : $first;
+
+		if ( strpos( $first, '.' ) === false ) {
+			return '';
+		}
+
+		$url = strpos( $pattern, '//' ) === 0 ? 'https:' . $pattern : 'https://' . ltrim( $pattern, '/' );
+
+		return strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
 	}
 
 	/**
@@ -212,11 +379,13 @@ class Scan_Scripts {
 			}
 
 			foreach ( $services as $service ) {
-				foreach ( $service['scripts'] ?? [] as $pattern ) {
-					$index[ $pattern ] = true;
-				}
-				foreach ( $service['iframes'] ?? [] as $pattern ) {
-					$index[ $pattern ] = true;
+				// Every bucket, including the ones no pass reads: re-adding a
+				// known stylesheet host as a scan-detected script pattern would
+				// put it back in front of the passes that cannot match it.
+				foreach ( Pattern_Kinds::buckets() as $bucket ) {
+					foreach ( $service[ $bucket ] ?? [] as $pattern ) {
+						$index[ $pattern ] = true;
+					}
 				}
 			}
 		}
@@ -245,5 +414,4 @@ class Scan_Scripts {
 
 		return self::$cached_resources;
 	}
-
 }

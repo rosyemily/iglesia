@@ -30,7 +30,8 @@ abstract class Base {
 	protected $wpdb;
 
 	/**
-	 * Current database table prefix mixed with 'srfm_' as ending.
+	 * Database table prefix mixed with 'srfm_' as ending, as it was when this
+	 * instance was built. Use get_tablename() for the active site's table.
 	 *
 	 * @var string
 	 * @since 0.0.10
@@ -59,14 +60,6 @@ abstract class Base {
 	protected $table_version = 1;
 
 	/**
-	 * Full table name mixed with table prefix and table suffix.
-	 *
-	 * @var string
-	 * @since 0.0.10
-	 */
-	private $table_name;
-
-	/**
 	 * Whether or not the current database table is upgradable.
 	 * Determines on the basis of the table version.
 	 *
@@ -89,7 +82,7 @@ abstract class Base {
 	 * @var array<string>
 	 * @since 1.8.0
 	 */
-	private $allowed_where_operators = [ 'LIKE', 'IN', '=', '!=', '>', '<', '>=', '<=' ];
+	private $allowed_where_operators = [ 'LIKE', 'IN', 'NOT IN', '=', '!=', '>', '<', '>=', '<=' ];
 
 	/**
 	 * Init class.
@@ -102,7 +95,6 @@ abstract class Base {
 
 		$this->wpdb         = $wpdb;
 		$this->table_prefix = $this->wpdb->prefix . 'srfm_';
-		$this->table_name   = $this->table_prefix . $this->table_suffix;
 	}
 
 	/**
@@ -219,13 +211,19 @@ abstract class Base {
 	}
 
 	/**
-	 * Returns full table name.
+	 * Returns full table name for the active site.
+	 *
+	 * Derived from the live `$wpdb->prefix` on every call, so an instance that
+	 * outlives a switch_to_blog() / restore_current_blog() always names the
+	 * current site's table. The query cache keys on the full SQL, which contains
+	 * this name, so cached results stay per site too.
 	 *
 	 * @since 0.0.10
+	 * @since 2.14.3 Resolved from the current prefix instead of the one at construction.
 	 * @return string
 	 */
 	public function get_tablename() {
-		return $this->table_name;
+		return $this->wpdb->prefix . 'srfm_' . $this->table_suffix;
 	}
 
 	/**
@@ -790,7 +788,12 @@ abstract class Base {
 	 * @return int|false The number of rows deleted, or false on error.
 	 */
 	public function use_delete( $where, $where_format = null ) {
-		return $this->wpdb->delete( $this->get_tablename(), $where, $where_format );
+		$result = $this->wpdb->delete( $this->get_tablename(), $where, $where_format );
+
+		// Reset cache so subsequent queries in the same request exclude the deleted row.
+		$this->cache_reset();
+
+		return $result;
 	}
 
 	/**
@@ -829,8 +832,10 @@ abstract class Base {
 		$query = rtrim( trim( $query ), ';' ) . ';';
 
 		$cached_results = $this->cache_get( $query );
-		if ( $cached_results ) {
-			// Return the cached data if exists.
+		if ( null !== $cached_results ) {
+			// Return the cached data if exists. Tested against null rather than
+			// truthiness: an empty result set is a real answer, and re-running the
+			// query for it means every no-match lookup runs once per caller.
 			return Helper::get_array_value( $cached_results );
 		}
 
@@ -918,8 +923,10 @@ abstract class Base {
 		$query = rtrim( trim( $query ), ';' ) . ';';
 
 		$cached_results = $this->cache_get( $query );
-		if ( $cached_results ) {
-			// Return the cached data if exists.
+		if ( null !== $cached_results ) {
+			// Return the cached data if exists. Tested against null rather than
+			// truthiness: a count of zero is a real answer, and the editor exclusion
+			// makes zero the common case rather than the exception.
 			return Helper::get_integer_value( $cached_results );
 		}
 
@@ -1052,6 +1059,7 @@ abstract class Base {
 	 *     }
 	 * }
 	 *
+	 * @since 2.12.7 -- Added support for "NOT IN" compare.
 	 * @since 1.1.1 -- Added support for "IN" compare.
 	 * @since 0.0.13
 	 * @return string The prepared SQL WHERE clause with placeholders, or an empty string if no clauses were provided.
@@ -1078,8 +1086,17 @@ abstract class Base {
 					$clause_parts = [];
 					foreach ( $value as $_key => $_value ) {
 						if ( is_int( $_key ) ) {
+							// Normalised before the allowlist test. Payments'
+							// builder upper-cases and trims, this one compared
+							// strictly -- so a caller writing 'not in' was honoured
+							// by one and silently dropped by the other. A dropped
+							// condition used to be harmless; now that NOT IN is the
+							// exclusion primitive, dropping it disables the
+							// exclusion without a word.
+							$compare = strtoupper( trim( Helper::get_string_value( $_value['compare'] ) ) );
+
 							// Check if the operator is allowed.
-							if ( ! in_array( $_value['compare'], $this->allowed_where_operators, true ) ) {
+							if ( ! in_array( $compare, $this->allowed_where_operators, true ) ) {
 								continue;
 							}
 
@@ -1088,26 +1105,56 @@ abstract class Base {
 								continue;
 							}
 
-							switch ( $_value['compare'] ) {
+							switch ( $compare ) {
 								case 'LIKE':
 									// Single quotes to match WP core. Under a MySQL session with
 									// ANSI_QUOTES set (not in WP's incompatible_modes list, which
 									// only names the compound ANSI mode) a double-quoted pattern
 									// parses as an identifier and the query hard-fails, taking out
 									// both the listing and its COUNT(*).
-									$clause_parts[] = $_value['key'] . ' ' . $_value['compare'] . " '%%" . $this->get_format_by_datatype( Helper::get_string_value( $schema[ $_value['key'] ]['type'] ) ) . "%%'";
+									$clause_parts[] = $_value['key'] . ' ' . $compare . " '%%" . $this->get_format_by_datatype( Helper::get_string_value( $schema[ $_value['key'] ]['type'] ) ) . "%%'";
 									$values[]       = $_value['value'];
 									break;
 
 								case 'IN':
+								case 'NOT IN':
+									// A scalar is a caller bug, not an empty set, and it must
+									// surface. 'NOT IN' with value 5 -- a plausible typo for
+									// [ 5 ] -- would otherwise drop the condition and exclude
+									// nobody, with no error and a green test suite, while the
+									// same typo on 'IN' fails closed. On a primitive whose only
+									// job is scoping data, that asymmetry is a hazard.
+									if ( ! is_array( $_value['value'] ) ) {
+										_doing_it_wrong(
+											__METHOD__,
+											esc_html( "{$compare} requires an array value, received " . gettype( $_value['value'] ) . '.' ),
+											'2.12.7'
+										);
+										break;
+									}
+
+									// An empty list cannot be interpolated: "col IN ()" is a syntax
+									// error that fails the whole query, listing and COUNT alike.
+									// An empty IN matches nothing, so '1 = 0' says that in any
+									// relation. An empty NOT IN excludes nothing, but a literal
+									// would be '1 = 1', and that makes an enclosing OR group
+									// unconditionally true. Dropping the condition means the same
+									// thing under AND and stays fail-closed under OR.
+									if ( [] === $_value['value'] ) {
+										if ( 'IN' === $compare ) {
+											$clause_parts[] = '1 = 0';
+										}
+										break;
+									}
+
 									// Based on the number of values and datatype, it will create WHERE clause for $wpdb::prepare method. Eg: for ID with three values column: ID IN (%d, %d, %d).
 									$datatype       = $this->get_format_by_datatype( Helper::get_string_value( $schema[ $_value['key'] ]['type'] ) );
-									$clause_parts[] = $_value['key'] . ' ' . $_value['compare'] . ' (' . implode( ', ', array_fill( 0, count( $_value['value'] ), $datatype ) ) . ')';
+									$clause_parts[] = $_value['key'] . ' ' . $compare . ' (' . implode( ', ', array_fill( 0, count( $_value['value'] ), $datatype ) ) . ')';
 									$values         = array_merge( $values, $_value['value'] );
 									break;
 
 								default:
-									$clause_parts[] = $_value['key'] . ' ' . $_value['compare'] . ' ' . $this->get_format_by_datatype( Helper::get_string_value( $schema[ $_value['key'] ]['type'] ) );
+									$clause_parts[] = $_value['key'] . ' ' . $compare . ' ' . $this->get_format_by_datatype( Helper::get_string_value( $schema[ $_value['key'] ]['type'] ) );
 									$values[]       = $_value['value'];
 									break;
 							}
@@ -1134,6 +1181,14 @@ abstract class Base {
 			}
 
 			$where = ' WHERE ' . implode( ' AND ', $groups );
+
+			if ( [] === $values ) {
+				// Every branch that builds a placeholder also pushes a value, so an
+				// empty list here means the only conditions were constant ones. There
+				// is nothing for prepare() to fill, and calling it with no placeholder
+				// trips _doing_it_wrong.
+				return $where;
+			}
 
 			// Prepare the query with placeholders.
 			// @phpstan-ignore-next-line -- We are already assigning non-literal string above using "get_format_by_datatype" methods.
@@ -1168,6 +1223,10 @@ abstract class Base {
 
 			$format[]      = $this->get_format_by_datatype( $value['type'] ); // Format for the WP database methods.
 			$_data[ $key ] = $this->encode_by_datatype( $data[ $key ], $value['type'] );
+
+			if ( 'array' === $value['type'] ) {
+				$_data[ $key ] = $this->fit_json_to_column( $_data[ $key ], $key );
+			}
 		}
 		return [
 			'data'   => $_data,
@@ -1253,5 +1312,43 @@ abstract class Base {
 				// For datetime, we will return the value as it is because we are using sql DATETIME format.
 				return $value;
 		}
+	}
+
+	/**
+	 * Keep characters outside the Basic Multilingual Plane, such as emoji, in a
+	 * JSON column that cannot store them.
+	 *
+	 * A `utf8` (utf8mb3) column holds at most three bytes per character, and wpdb
+	 * refuses a whole insert or update that carries a four-byte one. Such a
+	 * character is written as its JSON escape (`😀`), which is ASCII and
+	 * which json_decode() turns back into the same character, so the value reads
+	 * back unchanged. A utf8mb4 column, and any value without such a character, is
+	 * stored as it is.
+	 *
+	 * @param mixed  $json   JSON from encode_by_datatype().
+	 * @param string $column Column name.
+	 * @since 2.13.1
+	 * @return mixed
+	 */
+	private function fit_json_to_column( $json, $column ) {
+		if ( ! is_string( $json ) || 1 !== preg_match( '/[\x{10000}-\x{10FFFF}]/u', $json ) ) {
+			return $json;
+		}
+
+		$charset = $this->wpdb->get_col_charset( $this->get_tablename(), $column );
+		if ( ! is_string( $charset ) || 'utf8mb4' === $charset ) {
+			return $json;
+		}
+
+		$escaped = preg_replace_callback(
+			'/[\x{10000}-\x{10FFFF}]/u',
+			static function ( $character ) {
+				// Without JSON_UNESCAPED_UNICODE, the character comes back as its surrogate-pair escape.
+				return substr( (string) wp_json_encode( $character[0] ), 1, -1 );
+			},
+			$json
+		);
+
+		return is_string( $escaped ) ? $escaped : $json;
 	}
 }

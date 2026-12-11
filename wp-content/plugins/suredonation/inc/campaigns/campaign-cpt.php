@@ -117,7 +117,21 @@ class Campaign_Cpt {
 			'has_archive'         => true,
 			'exclude_from_search' => false,
 			'publicly_queryable'  => true,
-			'capability_type'     => 'post',
+
+			/*
+			 * Opt out of WordPress 7.2 random redirects. Core would otherwise
+			 * serve /random/suredonation-campaigns/ (and ?random on the
+			 * campaign archive) by redirecting to any published campaign,
+			 * including ones that are completed or paused and no longer take
+			 * donations. This also keeps campaigns out of /random/ if a theme
+			 * or plugin adds them to that query. Older WordPress versions
+			 * ignore this argument.
+			 */
+			'randomable'          => false,
+
+			// Admin-only, like every other SureDonation surface (GIT-553).
+			'capabilities'        => Helper::get_post_type_capabilities(),
+			'map_meta_cap'        => true,
 			'show_in_rest'        => true,
 			'rewrite'             => [
 				'slug'       => 'suredonation-campaigns',
@@ -187,10 +201,11 @@ class Campaign_Cpt {
 	}
 
 	/**
-	 * Create a default donation form when a campaign is first published.
+	 * Create a default donation form when a campaign is first published, or when
+	 * a campaign is created from a bundled template as a draft.
 	 *
 	 * Only creates a form if:
-	 * - The campaign is being published (not draft/pending)
+	 * - The campaign is seedable: published, or a template draft (see is_seedable())
 	 * - No default form has been created yet for this campaign
 	 *
 	 * @param int      $post_id Post ID.
@@ -204,8 +219,8 @@ class Campaign_Cpt {
 			return;
 		}
 
-		// Only proceed for published campaigns.
-		if ( 'publish' !== $post->post_status ) {
+		// Only proceed for published campaigns or template drafts.
+		if ( ! self::is_seedable( $post ) ) {
 			return;
 		}
 
@@ -240,6 +255,28 @@ class Campaign_Cpt {
 			// Store the form ID in campaign meta.
 			update_post_meta( $post_id, self::META_DEFAULT_FORM_ID, $form_id );
 		}
+	}
+
+	/**
+	 * Whether a campaign save should seed its default form and page.
+	 *
+	 * Published campaigns seed as before. A campaign created from a bundled
+	 * template starts as a draft (its example content must not go live
+	 * unedited), so it seeds at creation too, letting the user edit and
+	 * preview the page and form before publishing. Both seeders stay
+	 * idempotent, so publishing later does not seed again.
+	 *
+	 * @param \WP_Post $post Campaign post.
+	 * @return bool
+	 * @since 1.7.3
+	 */
+	public static function is_seedable( $post ) {
+		if ( 'publish' === $post->post_status ) {
+			return true;
+		}
+
+		return 'draft' === $post->post_status
+			&& '' !== Helper::get_string_value( get_post_meta( $post->ID, self::META_TEMPLATE_ID, true ) );
 	}
 
 	/**

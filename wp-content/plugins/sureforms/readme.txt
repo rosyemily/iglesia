@@ -2,9 +2,9 @@
 Contributors: brainstormforce
 Tags: forms, ai forms, contact form, form builder, payment form
 Requires at least: 6.4
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.12.6
+Stable tag: 2.14.4
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -133,7 +133,15 @@ Customize colors, typography, spacing, borders, field appearance, buttons, and l
 
 #### Form Import Tools
 
-Move supported forms into SureForms instead of rebuilding everything manually. Imported forms remain editable inside the WordPress block editor.
+Move your existing forms into SureForms instead of rebuilding everything manually. SureForms can import forms from:
+
+-   Contact Form 7
+-   WPForms
+-   Gravity Forms
+-   Ninja Forms
+-   Fluent Forms
+
+Imported forms remain editable inside the WordPress block editor.
 
 #### Built-In Translations
 
@@ -146,8 +154,9 @@ SureForms includes built-in translations for:
 -   Dutch
 -   Polish
 -   Portuguese
+-   Japanese
 
-SureForms is also translation-ready and works with multilingual tools such as WPML, Polylang, and TranslatePress.
+SureForms is also translation-ready and works with multilingual tools such as WPML, Polylang, and TranslatePress. See SureForms in the [WPML compatibility directory](https://wpml.org/plugin/sureforms/).
 
 #### Developer-Friendly Customization
 
@@ -294,7 +303,7 @@ SureForms may connect to third-party services only when the related feature is e
 
 -   **ipinfo** may show visitor IP information when IP logging is enabled. [Terms](https://ipinfo.io/terms-of-service) and [Privacy Policy](https://ipinfo.io/privacy-policy)
 -   **Google Fonts** may load when a Google font is selected. [Terms](https://policies.google.com/terms) and [Privacy Policy](https://policies.google.com/privacy)
--   **ipapi** may detect a visitor's region for the phone field. [Terms](https://ipapi.co/terms/) and [Privacy Policy](https://ipapi.co/privacy/)
+-   **SureForms API** (api.sureforms.com) may detect a visitor's country from their IP address for the phone field. [Terms](https://sureforms.com/terms-and-conditions/) and [Privacy Policy](https://sureforms.com/privacy-policy/)
 -   **Google reCAPTCHA** may be used for spam prevention.
 -   **Stripe** is used to process Stripe payment forms. [Terms](https://stripe.com/legal/ssa) and [Privacy Policy](https://stripe.com/privacy)
 
@@ -426,17 +435,17 @@ Visit the [SureForms features page](https://sureforms.com/features/?utm_source=w
 You can report security issues through our [Bug Bounty Program](https://brainstormforce.com/bug-bounty-program/). We collaborate with Patchstack to validate, triage, and handle security reports.
 
 == Changelog ==
-= 2.12.6 - 2nd September 2026 =
-* New: Added an Enable Logs option that records form submission failures to a downloadable file, making it easier to diagnose issues on a live site.
-* New: Added Views and Conversion Rate columns to the Forms list, so you can see how each form is performing at a glance.
-* New: SureForms now detects a missing entries database table and offers a one-click repair, so submissions start saving again without manual database work.
-* Fix: The Edit Form button no longer overlaps form fields on the front end.
-* Fix: This update addressed a security bug. Props to Patchstack for reporting it responsibly to our team.
-= 2.12.5 - 25th August 2026 =
-* Fix: Form submissions now go through reliably, even on sites where a performance plugin combines or defers JavaScript.
-= 2.12.4 - 19th August 2026 =
-* Improvement: Email notification images are now saved to the Media Library instead of being embedded as base64, improving email deliverability and reducing message size.
-* Fix: Compatibility with WordPress 7.1.
+= 2.14.4 - 3rd December 2026 =
+* New: Import your Fluent Forms into SureForms.
+* Improvement: Added compatibility with WordPress 7.2.
+* Improvement: Added Japanese language support.
+* Fix: This update addressed a security bug. Props to AndrewN from Patchstack for reporting it responsibly to our team.
+= 2.14.3 - 26th November 2026 =
+* Fix: Security hardening improvements.
+= 2.14.2 - 24th November 2026 =
+* Fix: Apple Pay no longer shows "Unable to show Apple Pay" on sites where form checks take a moment to finish.
+* Fix: The Convert to SureForms button now appears on Custom HTML blocks that contain a form on WordPress 7.1 and later.
+* Fix: This update addressed security bugs. Props to dzaku and Santh from Patchstack for reporting them responsibly to our team.
 The full changelog is available [here](https://sureforms.com/whats-new/?utm_source=wordpress.org&utm_medium=whats_new).
 
 == Upgrade Notice ==

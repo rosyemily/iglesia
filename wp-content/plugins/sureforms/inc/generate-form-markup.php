@@ -42,6 +42,16 @@ class Generate_Form_Markup {
 	private static $current_block_attrs = [];
 
 	/**
+	 * ID of the form whose content get_form_markup() is rendering, or 0 outside one.
+	 *
+	 * Smart_Tags::render_form() resolves smart tags only inside this content.
+	 *
+	 * @var int
+	 * @since 2.12.9
+	 */
+	private static $rendering_form_id = 0;
+
+	/**
 	 * IDs of the forms known to be on the current request, keyed by form ID.
 	 *
 	 * Seeded at the `wp` hook (collect_queried_form_ids(), before any output) by
@@ -125,6 +135,16 @@ class Generate_Form_Markup {
 	}
 
 	/**
+	 * Get the ID of the form whose content is being rendered.
+	 *
+	 * @return int Form ID, or 0 when no form content is rendering.
+	 * @since 2.12.9
+	 */
+	public static function get_rendering_form_id() {
+		return self::$rendering_form_id;
+	}
+
+	/**
 	 * Add an "Entries" node to the frontend admin bar on any page that contains a
 	 * SureForms form, deep-linking to the Entries admin page pre-filtered to that
 	 * form. The form list comes from collect_queried_form_ids() (seeded at `wp`)
@@ -158,6 +178,11 @@ class Generate_Form_Markup {
 
 		// Match who can view entries (admin page + entries REST capability).
 		if ( ! Helper::current_user_can() ) {
+			return;
+		}
+
+		// The Entries page this links to is not registered while Entries is off.
+		if ( ! Features::is_enabled( 'entries' ) ) {
 			return;
 		}
 
@@ -201,14 +226,15 @@ class Generate_Form_Markup {
 
 		$entries_base = admin_url( 'admin.php?page=' . SRFM_ENTRIES );
 		$node_id      = 'srfm-entries';
-		$icon         = '<span class="ab-icon dashicons dashicons-list-view" style="line-height:1.2;margin-right:4px;"></span>';
+		$icon         = Helper::admin_bar_icon( 'core-admin/table', 'dashicons-list-view' );
 
 		// Single form — link straight to its filtered entries.
 		if ( 1 === count( $form_ids ) ) {
 			$wp_admin_bar->add_node(
 				[
 					'id'    => $node_id,
-					'title' => $icon . '<span class="ab-label">' . esc_html__( 'Entries', 'sureforms' ) . '</span>',
+					'title' => $icon['prefix'] . '<span class="ab-label">' . esc_html__( 'Entries', 'sureforms' ) . '</span>',
+					'icon'  => $icon['icon'],
 					'href'  => esc_url( $entries_base . '#/?form=' . $form_ids[0] ),
 					// Core esc_attr()s meta['title'], so pass it unescaped here.
 					'meta'  => [ 'title' => __( 'View entries for this form', 'sureforms' ) ],
@@ -221,7 +247,8 @@ class Generate_Form_Markup {
 		$wp_admin_bar->add_node(
 			[
 				'id'    => $node_id,
-				'title' => $icon . '<span class="ab-label">' . esc_html__( 'Entries', 'sureforms' ) . '</span>',
+				'title' => $icon['prefix'] . '<span class="ab-label">' . esc_html__( 'Entries', 'sureforms' ) . '</span>',
+				'icon'  => $icon['icon'],
 				'href'  => esc_url( $entries_base ),
 				'meta'  => [ 'title' => __( 'View form entries', 'sureforms' ) ],
 			]
@@ -350,6 +377,37 @@ class Generate_Form_Markup {
 	 * @since 0.0.1
 	 */
 	public static function get_form_markup( $id, $show_title_current_page = true, $sf_classname = '', $post_type = 'post', $do_blocks = false, $block_attrs = [] ) {
+		// Everything rendered here, including blocks rendered from hooks such as page break
+		// and conversational forms, is form content: smart tags resolve in it. Only a real
+		// form post qualifies, since get_post() accepts any post ID.
+		$form_id                 = Helper::get_integer_value( $id );
+		$previous_form_id        = self::$rendering_form_id;
+		self::$rendering_form_id = $form_id > 0 && SRFM_FORMS_POST_TYPE === get_post_type( $form_id ) ? $form_id : 0;
+
+		try {
+			return self::render_form_markup( $id, $show_title_current_page, $sf_classname, $post_type, $do_blocks, $block_attrs );
+		} finally {
+			self::$rendering_form_id = $previous_form_id;
+		}
+	}
+
+	/**
+	 * Render the form markup for get_form_markup().
+	 *
+	 * Internal: call get_form_markup(), which marks the output as form content. Called
+	 * directly, smart tags in the form are left unresolved.
+	 *
+	 * @param int|string   $id Contains form ID.
+	 * @param bool         $show_title_current_page Boolean to srfm-show/srfm-hide form title.
+	 * @param string       $sf_classname additional class_name.
+	 * @param string       $post_type Contains post type.
+	 * @param bool         $do_blocks Boolean to enable/disable parsing dynamic blocks.
+	 * @param array<mixed> $block_attrs Block attributes for per-embed styling.
+	 *
+	 * @return string|false
+	 * @since 2.12.9
+	 */
+	public static function render_form_markup( $id, $show_title_current_page, $sf_classname, $post_type, $do_blocks, $block_attrs ) {
 		// SECURITY INVARIANT — a renderer must never read the request to decide what to
 		// render. The caller's `$id` is the only source of truth here; the REST route
 		// owns request parsing (see render_form_markup_endpoint). Reintroducing any
@@ -428,10 +486,13 @@ class Generate_Form_Markup {
 			// Create unique container ID using blockId if available (for multiple embeds of same form).
 			// Base class (without blockId) is needed for JS compatibility - frontend.js and phone.js use form-id attribute to construct selectors.
 			$base_container_class = 'srfm-form-container-' . Helper::get_string_value( $id );
-			$block_id_suffix      = ! empty( $block_attrs['blockId'] ) ? '-' . Helper::get_string_value( $block_attrs['blockId'] ) : '';
-			$container_id         = $base_container_class . $block_id_suffix;
-			$form_styling         = get_post_meta( $id, '_srfm_forms_styling', true );
-			$form_styling         = ! empty( $form_styling ) && is_array( $form_styling ) ? $form_styling : [];
+			// blockId reaches a container id and a <style> selector, so it is kept to
+			// characters that are safe in both.
+			$block_id_raw    = Helper::get_string_value( preg_replace( '/[^A-Za-z0-9_-]/', '', Helper::get_string_value( $block_attrs['blockId'] ?? '' ) ) );
+			$block_id_suffix = '' !== $block_id_raw ? '-' . $block_id_raw : '';
+			$container_id    = $base_container_class . $block_id_suffix;
+			$form_styling    = get_post_meta( $id, '_srfm_forms_styling', true );
+			$form_styling    = ! empty( $form_styling ) && is_array( $form_styling ) ? $form_styling : [];
 
 			// Apply per-embed styling customization when formTheme is not 'inherit'.
 			if ( Form_Styling::has_custom_styling( $block_attrs ) ) {
@@ -527,6 +588,7 @@ class Generate_Form_Markup {
 				'Neve' === $theme_name ? $neve_theme_margin_class_name : '', // compatibility with Neve theme for margin between main content and footer.
 				$disable_default_styles ? 'srfm-styling-none' : '', // Marker class when default styling is disabled, so custom CSS can target the state.
 				$background_classes,
+				! empty( get_post_meta( $id, Form_Templates::TEMPLATE_ID_META, true ) ) ? 'srfm-template-form' : '', // Made from a template: scopes the template-only success message colors.
 			];
 
 			$custom_added_classes = Helper::get_meta_value( $id, '_srfm_additional_classes' );
@@ -539,9 +601,28 @@ class Generate_Form_Markup {
 				}
 			}
 
-			$page_break_settings      = defined( 'SRFM_PRO_VER' ) && apply_filters( 'srfm_use_page_break_layout', true ) ? get_post_meta( $id, '_srfm_page_break_settings', true ) : [];
-			$page_break_settings      = ! empty( $page_break_settings ) && is_array( $page_break_settings ) ? $page_break_settings : [];
-			$is_page_break            = ! empty( $page_break_settings ) ? $page_break_settings['is_page_break'] : false;
+			$page_break_settings = defined( 'SRFM_PRO_VER' ) && apply_filters( 'srfm_use_page_break_layout', true ) ? get_post_meta( $id, '_srfm_page_break_settings', true ) : [];
+			$page_break_settings = ! empty( $page_break_settings ) && is_array( $page_break_settings ) ? $page_break_settings : [];
+			$is_page_break       = ! empty( $page_break_settings ) ? $page_break_settings['is_page_break'] : false;
+			// Auto-advance is read here rather than in Pro's button renderer because
+			// save & resume replaces that whole container through the
+			// srfm_page_break_buttons_html filter, which would drop the attributes.
+			// The form tag is rendered exactly once and is already how both step
+			// runtimes receive their per-form settings (form-id, ajaxurl,
+			// data-submit-token).
+			//
+			// Two stored settings rather than one because the two layouts are
+			// mutually exclusive: Pro filters srfm_use_page_break_layout to false
+			// when the conversational layout is on, so $page_break_settings is
+			// empty there and its editor panel is hidden. Each layout keeps the
+			// toggle with the rest of its own settings, and only one can apply.
+			$conversational_settings  = defined( 'SRFM_PRO_VER' ) ? get_post_meta( $id, '_srfm_conversational_form', true ) : [];
+			$conversational_settings  = ! empty( $conversational_settings ) && is_array( $conversational_settings ) ? $conversational_settings : [];
+			$is_conversational        = ! empty( $conversational_settings['is_cf_enabled'] );
+			$active_step_settings     = $is_conversational ? $conversational_settings : ( $is_page_break ? $page_break_settings : [] );
+			$auto_advance_key         = $is_conversational ? 'cf_auto_advance' : 'auto_advance';
+			$auto_advance             = ! empty( $active_step_settings[ $auto_advance_key ] );
+			$auto_advance_hide_next   = $auto_advance && ! empty( $active_step_settings[ $auto_advance_key . '_hide_next' ] );
 			$page_break_progress_type = ! empty( $page_break_settings ) ? $page_break_settings['progress_indicator_type'] : 'none';
 			$form_confirmation        = get_post_meta( $id, '_srfm_form_confirmation' );
 			$confirmation_type        = '';
@@ -580,6 +661,7 @@ class Generate_Form_Markup {
 			$recaptcha_version          = 'g-recaptcha' === $security_type ? Helper::get_meta_value( $id, '_srfm_form_recaptcha' ) : '';
 			$srfm_cf_appearance_mode    = '';
 			$srfm_cf_turnstile_site_key = '';
+			$srfm_cf_on_interaction     = false;
 			$srfm_hcaptcha_site_key     = '';
 
 			$google_captcha_site_key = '';
@@ -593,6 +675,7 @@ class Generate_Form_Markup {
 			if ( is_array( $global_setting_options ) && 'cf-turnstile' === $security_type ) {
 				$srfm_cf_turnstile_site_key = $global_setting_options['srfm_cf_turnstile_site_key'] ?? '';
 				$srfm_cf_appearance_mode    = $global_setting_options['srfm_cf_appearance_mode'] ?? 'auto';
+				$srfm_cf_on_interaction     = ! empty( $global_setting_options['srfm_cf_turnstile_on_interaction'] );
 			}
 
 			if ( is_array( $global_setting_options ) && 'hcaptcha' === $security_type ) {
@@ -781,7 +864,7 @@ class Generate_Form_Markup {
 							]
 						);
 					} // End if default styling is not disabled.
-					echo wp_kses_post( $embed_custom_css );
+					echo wp_strip_all_tags( $embed_custom_css ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- CSS inside <style>: with every tag removed it cannot close the element.
 					?>
 				}
 			</style>
@@ -876,10 +959,11 @@ class Generate_Form_Markup {
 			// cannot emit an orphaned pill. Works for every embed method (block,
 			// shortcode, widget) because they all render through this function.
 			self::render_edit_form_button( (int) $id );
+			self::render_unpublished_notice( (int) $id );
 
 			?>
 				<form method="post" enctype="multipart/form-data" id="srfm-form-<?php echo esc_attr( Helper::get_string_value( $id ) ); ?>" class="srfm-form <?php echo esc_attr( 'sureforms_form' === $post_type ? 'srfm-single-form ' : '' ); ?>"
-				form-id="<?php echo esc_attr( Helper::get_string_value( $id ) ); ?>" after-submission="<?php echo esc_attr( $submission_action ); ?>" message-type="<?php echo esc_attr( $confirmation_type ? $confirmation_type : 'same page' ); ?>" success-url="<?php echo esc_attr( $success_url ? $success_url : '' ); ?>" ajaxurl="<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>" data-submit-token="<?php echo esc_attr( $submit_token ); ?>" data-view-token="<?php echo esc_attr( $view_token ); ?>"
+				form-id="<?php echo esc_attr( Helper::get_string_value( $id ) ); ?>" after-submission="<?php echo esc_attr( $submission_action ); ?>" message-type="<?php echo esc_attr( $confirmation_type ? $confirmation_type : 'same page' ); ?>" success-url="<?php echo esc_attr( $success_url ? $success_url : '' ); ?>" ajaxurl="<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>" data-submit-token="<?php echo esc_attr( $submit_token ); ?>" data-view-token="<?php echo esc_attr( $view_token ); ?>"<?php echo $auto_advance ? ' data-srfm-auto-advance="1"' : ''; ?><?php echo $auto_advance_hide_next ? ' data-srfm-hide-next="1"' : ''; ?>
 				>
 				<?php
 					// Submission security is handled via the HMAC token in data-submit-token.
@@ -934,7 +1018,7 @@ class Generate_Form_Markup {
 						}
 
 						if ( 'cf-turnstile' === $security_type ) {
-							self::get_cf_turnstile_script( $srfm_cf_appearance_mode, $srfm_cf_turnstile_site_key );
+							self::get_cf_turnstile_script( $srfm_cf_appearance_mode, $srfm_cf_turnstile_site_key, $srfm_cf_on_interaction );
 						}
 
 						if ( 'hcaptcha' === $security_type ) {
@@ -1083,16 +1167,29 @@ class Generate_Form_Markup {
 	 *
 	 * @param string $srfm_cf_appearance_mode appearance mode.
 	 * @param string $srfm_cf_turnstile_site_key site key.
+	 * @param bool   $srfm_cf_on_interaction Run the challenge on first interaction instead of on load.
 	 * @since 1.7.0
 	 * @return void
 	 */
-	public static function get_cf_turnstile_script( $srfm_cf_appearance_mode, $srfm_cf_turnstile_site_key ) {
+	public static function get_cf_turnstile_script( $srfm_cf_appearance_mode, $srfm_cf_turnstile_site_key, $srfm_cf_on_interaction = false ) {
 		if ( ! empty( $srfm_cf_turnstile_site_key ) ) {
 			// Cloudflare Turnstile script.
+			//
+			// Default: the implicit renderer picks up .cf-turnstile and runs the challenge
+			// as soon as api.js executes. With the on-interaction option the script is asked
+			// for explicit rendering instead, so frontend.js owns render() and execute() and
+			// nothing runs until the visitor touches the form. api.js itself still loads with
+			// the page, which is what Cloudflare recommends (execution modes), and the token
+			// is still verified server side on every submission either way.
+			$srfm_cf_api_url = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+			if ( $srfm_cf_on_interaction ) {
+				$srfm_cf_api_url = add_query_arg( 'render', 'explicit', $srfm_cf_api_url );
+			}
+
 			// phpcs:disable WordPress.WP.EnqueuedResourceParameters.MissingVersion, PluginCheck.CodeAnalysis.EnqueuedResourceOffloading.OffloadedContent -- Cloudflare Turnstile must be loaded from Cloudflare's servers for token verification; the version is controlled by Cloudflare.
 			wp_enqueue_script(
 				SRFM_SLUG . '-cf-turnstile',
-				'https://challenges.cloudflare.com/turnstile/v0/api.js',
+				$srfm_cf_api_url,
 				[],
 				null,
 				[
@@ -1102,7 +1199,7 @@ class Generate_Form_Markup {
 			// phpcs:enable WordPress.WP.EnqueuedResourceParameters.MissingVersion, PluginCheck.CodeAnalysis.EnqueuedResourceOffloading.OffloadedContent
 			?>
 			<!-- The callback methods below are available on frontend.js. onTurnstileError displays and error in place of recaptcha dialog.  -->
-		<div id="srfm-cf-sitekey" class="cf-turnstile" data-callback="onSuccess" data-error-callback="onTurnstileError" data-theme="<?php echo esc_attr( $srfm_cf_appearance_mode ); ?>" data-sitekey="<?php echo esc_attr( $srfm_cf_turnstile_site_key ); ?>"></div>
+		<div id="srfm-cf-sitekey" class="cf-turnstile" data-callback="onSuccess" data-error-callback="onTurnstileError" data-theme="<?php echo esc_attr( $srfm_cf_appearance_mode ); ?>" data-sitekey="<?php echo esc_attr( $srfm_cf_turnstile_site_key ); ?>"<?php echo $srfm_cf_on_interaction ? ' data-srfm-execution="execute"' : ''; ?>></div>
 			<?php
 		} else {
 			Helper::render_missing_sitekey_error( 'Turnstile' );
@@ -1206,7 +1303,7 @@ class Generate_Form_Markup {
 		if ( empty( $submission_data ) ) {
 			return $confirmation_message;
 		}
-		$smart_tags           = new Smart_Tags();
+		$smart_tags           = Smart_Tags::get_instance();
 		$confirmation_message = $smart_tags->process_smart_tags( $confirmation_message, $submission_data, $form_data );
 
 		/**
@@ -1275,7 +1372,8 @@ class Generate_Form_Markup {
 		$confirmation_type = $confirmation_data['confirmation_type'] ?? '';
 
 		if ( 'different page' === $confirmation_type ) {
-			$redirect_url = esc_url_raw( $page_url );
+			// The page is stored once, in the default language; send the visitor to its translation.
+			$redirect_url = esc_url_raw( String_Translator::get_instance()->translate_page_url( Helper::get_string_value( $page_url ) ) );
 		} elseif ( 'custom url' === $confirmation_type ) {
 			$redirect_url = esc_url_raw( $custom_url );
 		}
@@ -1302,7 +1400,7 @@ class Generate_Form_Markup {
 		$redirect_url = add_query_arg( $query_params, $redirect_url );
 
 		if ( ! empty( $submission_data ) ) {
-			$smart_tags = new Smart_Tags();
+			$smart_tags = Smart_Tags::get_instance();
 			// Adding upload_format_type = 'raw' to retrieve urls as comma separated values.
 			$form_data['upload_format_type'] = 'raw';
 			// Skip auto-linking URLs in smart tag values — redirect query params need raw values, not HTML.
@@ -1483,11 +1581,42 @@ class Generate_Form_Markup {
 		?>
 		<div class="srfm-edit-form-btn-wrap">
 			<a class="srfm-edit-form-btn" href="<?php echo esc_url( $edit_link ); ?>" target="_blank" rel="noopener noreferrer">
-				<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
+				<svg width="20" height="20" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
 				<span><?php esc_html_e( 'Edit Form', 'sureforms' ); ?></span>
 				<span class="screen-reader-text"><?php esc_html_e( '(opens in a new tab)', 'sureforms' ); ?></span>
 			</a>
 		</div>
+		<?php
+	}
+
+	/**
+	 * Tell someone who can edit a form that it does not accept submissions yet.
+	 *
+	 * Submit_Token::verify() refuses every form that is not published, so a draft
+	 * preview renders a form that cannot be submitted. Printed only for users who
+	 * can edit this form; visitors receive no extra markup.
+	 *
+	 * @param int $form_id Form post ID.
+	 *
+	 * @return void
+	 * @since 2.13.1
+	 */
+	private static function render_unpublished_notice( $form_id ) {
+		if ( SRFM_FORMS_POST_TYPE !== get_post_type( $form_id ) || ! current_user_can( 'edit_post', $form_id ) || Submit_Token::is_form_open( $form_id ) ) {
+			return;
+		}
+
+		// Same inline-only handle pattern as the Edit Form pill: deduped across forms
+		// and printed in the footer, so no style attribute meets a strict CSP.
+		if ( ! wp_style_is( 'srfm-unpublished-notice', 'registered' ) ) {
+			wp_register_style( 'srfm-unpublished-notice', false, [], SRFM_VER );
+			wp_add_inline_style( 'srfm-unpublished-notice', '.srfm-unpublished-notice{margin:0 0 12px;padding:8px 12px;border-inline-start:4px solid #dba617;background:#fcf9e8;color:#1e293b;font-size:14px}' );
+		}
+		wp_enqueue_style( 'srfm-unpublished-notice' );
+		?>
+		<p class="srfm-unpublished-notice" role="status">
+			<?php esc_html_e( 'Submissions are disabled until this form is published.', 'sureforms' ); ?>
+		</p>
 		<?php
 	}
 

@@ -23,8 +23,12 @@
 use WPForms\Db\Analytics\DB as AnalyticsDB;
 use WPForms\Db\Payments\Meta as PaymentsMeta;
 use WPForms\Db\Payments\Payment;
+use WPForms\Db\ProductEvents\Queue as ProductEventsQueue;
 use WPForms\Logger\Repository;
 use WPForms\Pro\Db\Analytics\DB as ProAnalyticsDB;
+use WPForms\Pro\Db\Dashboard\FormDaily as DashboardFormDaily;
+use WPForms\Pro\Db\Dashboard\LocationDaily as DashboardLocationDaily;
+use WPForms\Pro\Db\Dashboard\PaymentDaily as DashboardPaymentDaily;
 use WPForms\Tasks\Meta as TasksMeta;
 use WPForms\Tasks\Tasks;
 
@@ -80,6 +84,10 @@ $wpdb->query( 'DROP TABLE IF EXISTS ' . TasksMeta::get_table_name() );
 // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 $wpdb->query( 'DROP TABLE IF EXISTS ' . Repository::get_table_name() );
 
+// Delete product events buffer table.
+// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+$wpdb->query( 'DROP TABLE IF EXISTS ' . ProductEventsQueue::get_table_name() );
+
 // Delete file restrictions table.
 // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 $wpdb->query( 'DROP TABLE IF EXISTS ' . $wpdb->prefix . 'wpforms_file_restrictions' );
@@ -100,6 +108,17 @@ if ( class_exists( ProAnalyticsDB::class ) ) {
 	$wpdb->query( 'DROP TABLE IF EXISTS ' . ProAnalyticsDB::snapshot_fields_table() );
 	// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 	$wpdb->query( 'DROP TABLE IF EXISTS ' . ProAnalyticsDB::fields_table() );
+}
+
+// Delete the Dashboard rollup tables. Pro-only, so they are dropped only when
+// the Pro DB classes are loadable.
+if ( class_exists( DashboardFormDaily::class ) ) {
+	// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+	$wpdb->query( 'DROP TABLE IF EXISTS ' . DashboardFormDaily::get_table_name() );
+	// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+	$wpdb->query( 'DROP TABLE IF EXISTS ' . DashboardLocationDaily::get_table_name() );
+	// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+	$wpdb->query( 'DROP TABLE IF EXISTS ' . DashboardPaymentDaily::get_table_name() );
 }
 
 /**
@@ -138,6 +157,9 @@ if ( $wpforms_posts ) {
 		wp_delete_post( $wpforms_post, true );
 	}
 }
+
+// Delete the per-embed theme overrides stored on the posts that embed a form.
+delete_post_meta_by_key( '_wpforms_embed_themes' );
 
 // Delete all the plugin settings.
 $wpdb->query( "DELETE FROM $wpdb->options WHERE option_name LIKE 'wpforms\_%'" );

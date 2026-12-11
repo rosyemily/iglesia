@@ -28,6 +28,7 @@ import withSuspense from '@AdminComponents/hoc/with-suspense';
 import SidebarSkeleton from '../sidebar-skeleton';
 import { cn, getSeoCheckLabel } from '@Functions/utils';
 import { isProActive } from '@/functions/nudges';
+import PromoBar from '@GlobalComponents/nudges/promo-bar';
 import useWhatsNewRSS from '../../../../lib/useWhatsNewRSS';
 import {
 	renderToString,
@@ -267,7 +268,7 @@ const SidebarSection = ( { section, links } ) => {
 			open={ true }
 			className="space-y-0.5"
 		>
-			{ links.map( ( { path, label, icon: Icon, submenu } ) =>
+			{ links.map( ( { path, label, icon: Icon, submenu, badge } ) =>
 				submenu ? (
 					<SubmenuAccordion
 						key={ path || label }
@@ -279,6 +280,14 @@ const SidebarSection = ( { section, links } ) => {
 					<NavLink key={ path } path={ path }>
 						{ Icon && <Icon className="size-4" /> }
 						{ label }
+						{ badge && (
+							<Badge
+								size="xs"
+								variant="neutral"
+								label={ badge }
+								className="ml-auto"
+							/>
+						) }
 					</NavLink>
 				)
 			) }
@@ -318,14 +327,18 @@ const SuspenseNavbar = withSuspense( SidebarNavigation, SidebarSkeleton );
 const useNavbarLinks = ( navLinks ) => {
 	const matchRoute = useMatchRoute();
 
+	// Use fuzzy matching so a section counts as active when the current route
+	// is that section's path OR any descendant of it (e.g. /general/sitemaps,
+	// /general/meta-templates/...). Exact matching failed for the index/child
+	// routes, leaving no active section and rendering an empty sidebar.
 	const activeSection = navLinks.find( ( { links = [] } ) =>
 		links.some( ( { path, submenu = null } ) => {
 			if ( submenu ) {
 				return submenu.some( ( { path: subPath } ) =>
-					matchRoute( { to: subPath } )
+					matchRoute( { to: subPath, fuzzy: true } )
 				);
 			}
-			return matchRoute( { to: path } );
+			return matchRoute( { to: path, fuzzy: true } );
 		} )
 	);
 
@@ -467,6 +480,7 @@ const SidebarLayout = ( {
 
 	return (
 		<Fragment>
+			<PromoBar />
 			<div
 				id="surerank-admin-dashboard"
 				className="grid min-h-full grid-cols-1 grid-rows-[64px_auto] bg-background-secondary"

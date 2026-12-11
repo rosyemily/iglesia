@@ -8,6 +8,8 @@
 namespace SureDonation\Inc\Blocks;
 
 use SureDonation\Inc\Assets\Register as Assets_Register;
+use SureDonation\Inc\Campaigns\Campaign_Cpt;
+use SureDonation\Inc\Campaigns\Campaign_Page;
 use SureDonation\Inc\Helper;
 use SureDonation\Inc\Payments\Offline\Offline_Helper;
 use SureDonation\Inc\Payments\PayPal\PayPal_Helper;
@@ -366,6 +368,20 @@ class Register {
 			$this->get_field_preview_images()
 		);
 
+		// The example text a bundled template seeded into this campaign's page,
+		// for the pre-publish warning (src/blocks/campaign-example-content.js).
+		$post = get_post();
+		if ( Campaign_Cpt::POST_TYPE === $screen->post_type && $post instanceof \WP_Post ) {
+			wp_localize_script(
+				'suredonation-campaign-blocks',
+				'suredonationCampaignExample',
+				[
+					'lines' => Campaign_Page::get_example_content( $post->ID ),
+					'title' => Campaign_Page::get_example_title( $post->ID ),
+				]
+			);
+		}
+
 		// No stylesheet is enqueued here. The campaign blocks only ever render in
 		// the canvas, and add_campaign_iframe_styles() inlines this exact CSS into
 		// it through the editor settings, where it carries no element id and so is
@@ -517,13 +533,13 @@ class Register {
 		);
 		$this->append_iframe_style(
 			$settings,
-			$this->read_iframe_css( SUREDONATION_DIR . 'assets/css/vendor/tom-select.css' )
+			$this->read_iframe_css( SUREDONATION_DIR . 'assets/css/deps/tom-select.css' )
 		);
 		$this->append_iframe_style(
 			$settings,
 			$this->read_iframe_css(
-				SUREDONATION_DIR . 'assets/css/vendor/intl/intlTelInput.min.css',
-				[ '../intl/img/' => SUREDONATION_URL . 'assets/css/vendor/intl/img/' ]
+				SUREDONATION_DIR . 'assets/css/deps/intl/intlTelInput.min.css',
+				[ '../intl/img/' => SUREDONATION_URL . 'assets/css/deps/intl/img/' ]
 			)
 		);
 
@@ -554,8 +570,8 @@ class Register {
 		$this->append_iframe_style(
 			$settings,
 			$this->read_iframe_css(
-				SUREDONATION_DIR . 'assets/css/vendor/intl/intlTelInput.min.css',
-				[ '../intl/img/' => SUREDONATION_URL . 'assets/css/vendor/intl/img/' ]
+				SUREDONATION_DIR . 'assets/css/deps/intl/intlTelInput.min.css',
+				[ '../intl/img/' => SUREDONATION_URL . 'assets/css/deps/intl/img/' ]
 			)
 		);
 
@@ -609,14 +625,16 @@ class Register {
 			'suredonation_admin',
 			[
 				'payments'           => [
-					'stripe_connected'   => Stripe_Helper::is_stripe_connected(),
-					'paypal_connected'   => PayPal_Helper::is_paypal_connected(),
-					'stripe_connect_url' => Stripe_Helper::get_stripe_connect_url(),
-					// Base payments-settings URL; the editor's "Configure Payment
-					// Account" CTA appends the block's selected gateway subpage.
-					'settings_url'       => Payment_Helper::get_settings_url(),
-					'offline_enabled'    => Offline_Helper::is_offline_enabled(),
-					'gateways'           => apply_filters(
+					'stripe_connected'  => Stripe_Helper::is_stripe_connected(),
+					'paypal_connected'  => PayPal_Helper::is_paypal_connected(),
+					// The block warns when PayPal is selected and cannot take
+					// the site currency.
+					'paypal_currencies' => PayPal_Helper::SUPPORTED_CURRENCIES,
+					// Base payments-settings URL; the Payment block's "Connect
+					// payments" button appends the block's selected gateway subpage.
+					'settings_url'      => Payment_Helper::get_settings_url(),
+					'offline_enabled'   => Offline_Helper::is_offline_enabled(),
+					'gateways'          => apply_filters(
 						'suredonation_editor_payment_gateways',
 						[
 							[
@@ -704,6 +722,8 @@ class Register {
 				'email'                   => $base . 'email.svg',
 				'number'                  => $base . 'number.svg',
 				'checkbox'                => $base . 'checkbox.svg',
+				// A multi-line message field — the textarea art, not the text input's.
+				'donor_comment'           => $base . 'donor-comment.svg',
 				// Anonymous-donation and cover-fees both render a single checkbox.
 				'anonymous_donation'      => $base . 'checkbox.svg',
 				'cover_fees'              => $base . 'checkbox.svg',
@@ -724,6 +744,7 @@ class Register {
 				'campaign_stats'          => $base . 'campaign-stats.svg',
 				'campaign_donations'      => $base . 'campaign-donations.svg',
 				'campaign_donors'         => $base . 'campaign-donors.svg',
+				'campaign_donor_comments' => $base . 'campaign-donor-comments.svg',
 				'campaign_social_sharing' => $base . 'campaign-social-sharing.svg',
 				'campaign_donate_button'  => $base . 'button.svg',
 				// Fallback for any block without its own image.

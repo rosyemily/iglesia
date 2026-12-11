@@ -19,6 +19,8 @@
 
 namespace SpectraBlocks\GlobalStyles;
 
+use SpectraBlocks\AssetLoader;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -241,7 +243,7 @@ class Engine {
 		// phpcs:ignore WordPress.WP.EnqueuedResourceParameters -- Inline-only stylesheet; no src/version needed.
 		wp_register_style( $handle, false, array(), null );
 		wp_enqueue_style( $handle );
-		wp_add_inline_style( $handle, $css );
+		wp_add_inline_style( $handle, Sanitizer::escape_style_end_tag( $css ) );
 	}
 
 	/**
@@ -300,7 +302,7 @@ class Engine {
 		// { padding: 10px }`) are unlayered, and @layer rules lose to unlayered
 		// rules at equal specificity. Utilities must also be unlayered so they
 		// win by source order (dynamic styles enqueue after block style-index).
-		wp_add_inline_style( $handle, $css );
+		wp_add_inline_style( $handle, Sanitizer::escape_style_end_tag( $css ) );
 	}
 
 	/**
@@ -348,10 +350,19 @@ class Engine {
 		// '.wp-block-spectra-icon svg'        => array( 'width' => '1em', 'height' => '1em' ),
 		// ':is(.wp-element-button, .wp-block-button__link)' => array( 'line-height' => 'normal' ),
 		// ),
+		// 'rootRules'     => array( 'html::before' => array( 'content' => '""' ) ),   // root-headed, unprefixed
+		// 'atRules'       => array( '@view-transition' => array( 'navigation' => 'auto' ) ),
 		// 'mediaQuery'    => array(                                       // free-form media string
 		// '(max-width: 960px)' => array(
 		// 'classes'       => array( 'tdrx-hdr-nav' => array( 'default' => array( 'gap' => '1.5rem' ) ) ),
 		// 'wrapperStyles' => array( '.tdrx-hdr-nav a:not(.tdrx-hdr-cta)' => array( 'display' => 'none' ) ),
+		// 'rootRules'     => array( 'html::before' => array( 'display' => 'none' ) ),
+		// ),
+		// ),
+		// 'containerQuery' => array(                                      // `@container` prelude, printed after every @media block
+		// '(min-width: 32rem)' => array(
+		// 'classes'       => array( 'card--row' => array( 'default' => array( 'flex-direction' => 'row' ) ) ),
+		// 'wrapperStyles' => array( '.card--row .card__media' => array( 'width' => '40%' ) ),
 		// ),
 		// ),
 		// )
@@ -505,7 +516,7 @@ class Engine {
 
 		// phpcs:ignore WordPress.WP.EnqueuedResourceParameters -- Inline-only stylesheet; no src/version needed.
 		wp_register_style( $handle, false, $deps, null );
-		wp_add_inline_style( $handle, $css );
+		wp_add_inline_style( $handle, Sanitizer::escape_style_end_tag( $css ) );
 		wp_enqueue_style( $handle );
 	}
 
@@ -513,13 +524,35 @@ class Engine {
 	 * Make every enqueued `spectra-gen-*` / `spectra-gs-*` style depend on the
 	 * theme's `global-styles` handle so the dependency resolver prints ours
 	 * AFTER theme.json output — deterministic source order instead of hook
-	 * trivia. No-op when the theme has no `global-styles` (classic themes).
+	 * trivia. On an imported page the element-tier reverts print between the two. A
+	 * classic theme loading block assets on demand has only `wp-global-styles-placeholder`,
+	 * which core swaps `global-styles` into. With neither, the reverts still load
+	 * (they only lose the ordering) and nothing is pinned.
 	 *
 	 * @since 1.0.0
 	 * @return void
 	 */
 	public function pin_styles_after_theme_globals(): void {
-		if ( ! wp_style_is( 'global-styles', 'registered' ) && ! wp_style_is( 'global-styles', 'enqueued' ) ) {
+		$anchor = null;
+		foreach ( array( 'global-styles', 'wp-global-styles-placeholder' ) as $slot ) {
+			if ( wp_style_is( $slot, 'registered' ) || wp_style_is( $slot, 'enqueued' ) ) {
+				$anchor = $slot;
+				break;
+			}
+		}
+
+		// Only an imported page wears the body class the reverts are scoped to.
+		// Guarded: a dep on an unregistered handle would drop every sheet pinned to it.
+		$reverts = 'spectra-blocks-imported-baseline-elements';
+		if ( AssetLoader::is_imported_singular() && wp_style_is( $reverts, 'registered' ) ) {
+			if ( null !== $anchor ) {
+				wp_styles()->registered[ $reverts ]->deps[] = $anchor;
+				$anchor                                     = $reverts;
+			}
+			wp_enqueue_style( $reverts );
+		}
+
+		if ( null === $anchor ) {
 			return;
 		}
 
@@ -530,17 +563,18 @@ class Engine {
 				continue;
 			}
 			$registered = $styles->registered[ $handle ] ?? null;
-			if ( null === $registered || in_array( 'global-styles', (array) $registered->deps, true ) ) {
+			if ( null === $registered || in_array( $anchor, (array) $registered->deps, true ) ) {
 				continue;
 			}
-			$registered->deps[] = 'global-styles';
+			$registered->deps[] = $anchor;
 		}
 	}
 
 	/**
 	 * Region-keyed V2: render the import's site-wide NON-CLASS buckets
-	 * (`rootStyles` / `wrapperStyles` / `scopeVars` / `presetLock` / `imports` /
-	 * `mediaQuery`) from the GBS option (`OPTION_KEY_USER_CSS`) into an inline
+	 * (`rootStyles` / `wrapperStyles` / `rootRules` / `atRules` / `scopeVars` /
+	 * `presetLock` / `imports` / `mediaQuery` / `containerQuery`) from the GBS option
+	 * (`OPTION_KEY_USER_CSS`) into an inline
 	 * stylesheet on every page. The site-wide `classes` + `keyframes` in that
 	 * option are already rendered by `enqueue_stylesheet`/`render_user_classes`,
 	 * so they are excluded here to avoid double output.
@@ -567,7 +601,7 @@ class Engine {
 		// phpcs:ignore WordPress.WP.EnqueuedResourceParameters -- Inline-only stylesheet; no src/version needed.
 		wp_register_style( $handle, false, $deps, null );
 		wp_enqueue_style( $handle );
-		wp_add_inline_style( $handle, $css );
+		wp_add_inline_style( $handle, Sanitizer::escape_style_end_tag( $css ) );
 	}
 
 	/**
@@ -628,7 +662,7 @@ class Engine {
 		// GenCssRenderer's schema, so it is rendered separately below. `variables`
 		// carries the user's custom CSS variables (the `/custom-vars` bucket) — it
 		// is site-wide and rendered on the root by GenCssRenderer.
-		$buckets = array( 'rootStyles', 'wrapperStyles', 'scopeVars', 'presetLock', 'variables', 'imports', 'mediaQuery' );
+		$buckets = array( 'rootStyles', 'wrapperStyles', 'rootRules', 'atRules', 'scopeVars', 'presetLock', 'variables', 'imports', 'mediaQuery', 'containerQuery' );
 		if ( $pro_owns_utility_sheet ) {
 			$buckets[] = 'classes';
 		}
@@ -1166,6 +1200,9 @@ class Engine {
 				}
 
 				$resolved = StateResolver::resolve( (string) $type );
+				if ( null === $resolved ) {
+					continue;
+				}
 				// Repeat the class token (via the shared GenCssRenderer helper) to
 				// lift specificity to (0,3,0) — kept in lockstep with the per-page
 				// renderer so option classes and meta classes never drift.

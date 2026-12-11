@@ -178,7 +178,8 @@ export const checkLinkPresence = ( doc ) => {
 };
 
 export const checkUrlLength = ( permalink ) => {
-	const len = permalink.length;
+	// Characters, not UTF-16 units, the way the server's mb_strlen() counts them.
+	const len = [ ...permalink ].length;
 	const title = sprintf(
 		/* translators: %s is the URL length. */
 		__(

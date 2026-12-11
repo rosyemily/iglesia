@@ -21,7 +21,12 @@ namespace SureCookie\Core;
 
 use SureCookie\Inc\Database\ConsentLog;
 use SureCookie\Inc\Database\Init as DB_Init;
+use SureCookie\Inc\Functions\Cookie_Identity;
+use SureCookie\Inc\Functions\Get;
+use SureCookie\Inc\Functions\Sanitize;
 use SureCookie\Inc\Functions\Update;
+use SureCookie\Inc\Integrations\Cache\Init as Cache;
+use SureCookie\Inc\Modules\AssistedScan\Normalizer;
 use SureCookie\Inc\Modules\Services\Declared_Cookies;
 use SureCookie\Inc\Modules\Services\First_Party_Repair;
 use SureCookie\Inc\Modules\Services\Installed_Services;
@@ -87,6 +92,22 @@ class Maintenance {
 	private const LOCK_TTL = 5 * MINUTE_IN_SECONDS;
 
 	/**
+	 * Failed scoped-names purges counted so far, while the version is held for
+	 * a retry. Written only then, so the hot path never reads it.
+	 *
+	 * @since 1.9.0
+	 */
+	private const PURGE_ATTEMPTS_OPTION = 'surecookie_payload_purge_attempts';
+
+	/**
+	 * Passes that may try the scoped-names purge before the version is recorded
+	 * anyway, so a cache that always throws is not purged on every request.
+	 *
+	 * @since 1.9.0
+	 */
+	private const PURGE_MAX_ATTEMPTS = 3;
+
+	/**
 	 * Throttle applied after a failed schema upgrade.
 	 *
 	 * @since 1.3.0
@@ -110,7 +131,7 @@ class Maintenance {
 	 *
 	 * @since 1.3.0
 	 */
-	private const SCHEMA_PROBE_COLUMN = 'is_forwarded';
+	private const SCHEMA_PROBE_COLUMN = 'forwarded_blog_ids';
 
 	/**
 	 * Unique index the atomic consent-log upsert depends on.
@@ -120,16 +141,18 @@ class Maintenance {
 	private const CONSENT_LOG_UNIQUE_INDEX = 'session_unique';
 
 	/**
-	 * Registry ids that repair the schema rather than backfill data.
+	 * Registry ids that must never be seeded as done on a fresh install.
 	 *
-	 * These are exempt from the fresh-install seed: a backfill has nothing to do
-	 * on a site with no history, but a schema repair is the only thing that can
-	 * rescue an install whose activation DDL failed silently. See
-	 * {@see self::seed_fresh_install()}.
+	 * Two reasons qualify. A schema repair is the only thing that can rescue an
+	 * install whose activation DDL failed silently. And on multisite an empty
+	 * saved_version does NOT mean "no history": a partner subsite that has never
+	 * served a request of its own still receives forwarded rows, because the origin
+	 * writes them under switch_to_blog(). Seeding either kind closes the only door.
+	 * See {@see self::seed_fresh_install()}.
 	 *
 	 * @since 1.3.0
 	 */
-	private const SCHEMA_REPAIRS = [ 'consent_log_unique_key' ];
+	private const NEVER_SEEDED = [ 'consent_log_unique_key', 'forwarded_origin_blog_id', 'forwarded_partner_blog_ids' ];
 
 	/**
 	 * Pre-ledger per-migration flag options, mapped to their migration id.
@@ -239,6 +262,8 @@ class Maintenance {
 		 */
 		do_action( 'surecookie_update_before', $saved_version, SURECOOKIE_VERSION );
 
+		self::rearm_scoped_cookie_payload_purge( $saved_version );
+
 		/*
 		 * A contended lock means this request did no work, so it must not record
 		 * the upgrade as applied. Bumping here would strand every pending migration:
@@ -254,7 +279,13 @@ class Maintenance {
 		 * Bumped even when an individual migration failed: the failed one stays
 		 * out of the ledger and retries on the next version change. Pinning the
 		 * version here instead would retry a broken step on every request.
+		 * The one exception is the scoped-names purge, which retries a few times
+		 * first: until it succeeds, cached pages cannot store consent at all.
 		 */
+		if ( self::hold_version_for_purge_retry() ) {
+			return;
+		}
+
 		self::store_saved_version();
 
 		/**
@@ -438,21 +469,346 @@ class Maintenance {
 	 *     writes, so their ledger entry records "attempted", not "verified". Do
 	 *     not assume the guarantee holds when adding a migration alongside them.
 	 *  5. A migration that repairs the SCHEMA rather than backfilling data must
-	 *     also be listed in {@see self::SCHEMA_REPAIRS}, so the fresh-install seed
+	 *     also be listed in {@see self::NEVER_SEEDED}, so the fresh-install seed
 	 *     does not mark it done sight unseen.
+	 *  6. Widening what a SHIPPED migration repairs does not re-run it - the
+	 *     ledger runs each id once. Register the same callback under a new id.
 	 *
 	 * @since 1.3.0
 	 * @return array<string, callable(): void>
 	 */
 	private static function migrations(): array {
 		return [
-			'consent_log_unique_key'     => [ self::class, 'migrate_consent_log_unique_key' ],
-			'installed_services'         => [ self::class, 'backfill_installed_services' ],
-			'scanned_cookie_providers'   => [ self::class, 'backfill_scanned_cookie_providers' ],
-			'cookie_category_memory'     => [ self::class, 'backfill_cookie_category_memory' ],
-			'first_party_cookie_domains' => [ self::class, 'repair_first_party_cookie_domains' ],
-			'full_width_banner_default'  => [ self::class, 'preserve_full_width_banner_default' ],
+			'consent_log_unique_key'             => [ self::class, 'migrate_consent_log_unique_key' ],
+			'installed_services'                 => [ self::class, 'backfill_installed_services' ],
+			'scanned_cookie_providers'           => [ self::class, 'backfill_scanned_cookie_providers' ],
+			'cookie_category_memory'             => [ self::class, 'backfill_cookie_category_memory' ],
+			'first_party_cookie_domains'         => [ self::class, 'repair_first_party_cookie_domains' ],
+			'full_width_banner_default'          => [ self::class, 'preserve_full_width_banner_default' ],
+			'scanned_cookie_durations'           => [ self::class, 'backfill_scanned_cookie_durations' ],
+			'installed_pattern_cookies'          => [ self::class, 'prune_installed_pattern_cookies' ],
+			'placeholder_providers'              => [ self::class, 'backfill_scanned_cookie_providers' ],
+			'site_owned_providers'               => [ self::class, 'reclaim_site_owned_cookie_providers' ],
+			'forwarded_origin_blog_id'           => [ self::class, 'backfill_forwarded_origin_blog_id' ],
+			'forwarded_partner_blog_ids'         => [ self::class, 'backfill_forwarded_partner_blog_ids' ],
+			// Rule 6: `site_owned_providers` shipped in 1.7.0, before `sbjs_` joined
+			// the names it reclaims (#1462).
+			'site_owned_providers_sbjs'          => [ self::class, 'reclaim_site_owned_cookie_providers' ],
+			'unresolved_cookie_purposes'         => [ self::class, 'clear_unresolved_cookie_purposes' ],
+			// Rule 6 again: `pll_` joined the site-emitted names with #1527.
+			'site_owned_providers_pll'           => [ self::class, 'reclaim_site_owned_cookie_providers' ],
+			'stranger_cookie_providers'          => [ self::class, 'clear_stranger_cookie_providers' ],
+			// After `stranger_cookie_providers` on purpose: the catalog fills what
+			// that pass blanked, and its own id has been in every ledger since 1.3.0.
+			'scanned_cookie_providers_strangers' => [ self::class, 'backfill_scanned_cookie_providers' ],
+			// Last, so caches are emptied only after every write above has landed.
+			'scoped_cookie_payload_purge'        => [ self::class, 'purge_scoped_cookie_payload' ],
 		];
+	}
+
+	/**
+	 * Give first-party session cookies back to the site that sets them, once.
+	 *
+	 * Rows stored before the ingest guard carry whatever the scan API's shared
+	 * canonical claimed, so an unrelated domain is named as the provider of
+	 * PHPSESSID on the published cookie policy (#1274). The guard only covers the
+	 * next scan, and automatic scanning is off by default.
+	 *
+	 * Converges on what a fixed re-scan would write, so it consults the catalog the
+	 * same way. Idempotent: a row already carrying that value is skipped. A provider
+	 * the admin pinned is theirs, not the canonical's claim, and is left alone.
+	 *
+	 * @since 1.7.0
+	 * @throws \RuntimeException When the repaired option cannot be written.
+	 * @return void
+	 */
+	private static function reclaim_site_owned_cookie_providers(): void {
+		$stored = Get::option( SURECOOKIE_SCANNED_COOKIES_OPTION, [], 'array' );
+		$site   = Cookie_Identity::first_party_domain();
+
+		if ( empty( $stored ) || $site === '' ) {
+			return;
+		}
+
+		$dirty = false;
+
+		foreach ( $stored as $category => $cookies ) {
+			if ( ! is_array( $cookies ) ) {
+				continue;
+			}
+
+			foreach ( $cookies as $index => $cookie ) {
+				if ( ! is_array( $cookie )
+					|| ! Normalizer::is_site_owned_cookie( $cookie )
+					|| CookieCategoryMemory::displaced_value( $cookie, 'provider' ) !== null ) {
+					continue;
+				}
+
+				$catalog  = Declared_Cookies::get_instance()->catalog_provider_for( $cookie );
+				$provider = $catalog !== '' ? $catalog : $site;
+
+				if ( (string) ( $cookie['provider'] ?? '' ) === $provider ) {
+					continue;
+				}
+
+				$stored[ $category ][ $index ]['provider'] = $provider;
+				$dirty                                     = true;
+			}
+		}
+
+		if ( $dirty && ! Update::option( SURECOOKIE_SCANNED_COOKIES_OPTION, $stored ) ) {
+			throw new \RuntimeException( 'Could not write the reclaimed cookie providers.' );
+		}
+	}
+
+	/**
+	 * Drop classifier filler from stored cookie purposes, once.
+	 *
+	 * Rows stored before the ingest guard carry the canonical's AI sentence, and
+	 * where that sentence only admits the purpose is unknown the policy published
+	 * it to visitors as the purpose (#1462). The guard only covers the next scan,
+	 * and automatic scanning is off by default.
+	 *
+	 * Idempotent: a blank is skipped. A purpose the admin pinned is theirs.
+	 *
+	 * @since 1.8.0
+	 * @throws \RuntimeException When the cleared option cannot be written.
+	 * @return void
+	 */
+	private static function clear_unresolved_cookie_purposes(): void {
+		$stored = Get::option( SURECOOKIE_SCANNED_COOKIES_OPTION, [], 'array' );
+
+		if ( empty( $stored ) ) {
+			return;
+		}
+
+		$dirty = false;
+
+		foreach ( $stored as $category => $cookies ) {
+			if ( ! is_array( $cookies ) ) {
+				continue;
+			}
+
+			foreach ( $cookies as $index => $cookie ) {
+				if ( ! is_array( $cookie ) ) {
+					continue;
+				}
+
+				foreach ( [ 'purpose', 'description' ] as $field ) {
+					$text = $cookie[ $field ] ?? '';
+
+					if ( ! is_string( $text ) || $text === '' || Sanitize::purpose( $text ) !== ''
+						|| CookieCategoryMemory::displaced_value( $cookie, $field ) !== null ) {
+						continue;
+					}
+
+					$stored[ $category ][ $index ][ $field ] = '';
+					$dirty                                   = true;
+				}
+			}
+		}
+
+		if ( $dirty && ! Update::option( SURECOOKIE_SCANNED_COOKIES_OPTION, $stored ) ) {
+			throw new \RuntimeException( 'Could not write the cleared cookie purposes.' );
+		}
+	}
+
+	/**
+	 * Drop a cookie provider naming an unrelated website, once.
+	 *
+	 * The scan API pooled one site's setter host into every site's results and the
+	 * Provider fallback published it, so a policy credited `zipwp.dev` for a Vimeo
+	 * cookie (#1527). The ingest guard only covers the next scan, and automatic
+	 * scanning is off by default. Blanking beats guessing: the catalog pass that
+	 * follows, or the next scan, can still fill the cell.
+	 *
+	 * Idempotent: a cleared row no longer matches. A provider the admin pinned is theirs.
+	 *
+	 * @since 1.8.1
+	 * @throws \RuntimeException When the cleared option cannot be written.
+	 * @return void
+	 */
+	private static function clear_stranger_cookie_providers(): void {
+		$stored = Get::option( SURECOOKIE_SCANNED_COOKIES_OPTION, [], 'array' );
+
+		if ( empty( $stored ) ) {
+			return;
+		}
+
+		$dirty = false;
+
+		foreach ( $stored as $category => $cookies ) {
+			if ( ! is_array( $cookies ) ) {
+				continue;
+			}
+
+			foreach ( $cookies as $index => $cookie ) {
+				if ( ! is_array( $cookie )
+					|| ! Normalizer::is_stranger_provider( $cookie )
+					|| CookieCategoryMemory::displaced_value( $cookie, 'provider' ) !== null ) {
+					continue;
+				}
+
+				$stored[ $category ][ $index ]['provider'] = '';
+				$dirty                                     = true;
+			}
+		}
+
+		if ( $dirty && ! Update::option( SURECOOKIE_SCANNED_COOKIES_OPTION, $stored ) ) {
+			throw new \RuntimeException( 'Could not write the cleared cookie providers.' );
+		}
+	}
+
+	/**
+	 * Freeze each stored cookie's lifetime into a day count, once.
+	 *
+	 * Rows written before 1.5.0 carry only the absolute `expires`, so the policy
+	 * table re-derived the figure on every render and it shrank toward zero as the
+	 * expiry approached. The scan path now writes `duration` and `expiry_bucket`
+	 * up front, but nothing rewrites the rows already on disk, and automatic
+	 * scanning is off by default - without this an existing site keeps publishing a
+	 * decaying retention period, and session cookies keep reading as a dash.
+	 *
+	 * Idempotent: rows that already carry a duration or a bucket are skipped, so a
+	 * second pass writes nothing.
+	 *
+	 * @since 1.5.0
+	 * @throws \RuntimeException When the back-filled option cannot be written.
+	 * @return void
+	 */
+	private static function backfill_scanned_cookie_durations(): void {
+		$stored = Get::option( SURECOOKIE_SCANNED_COOKIES_OPTION, [], 'array' );
+
+		if ( empty( $stored ) ) {
+			return;
+		}
+
+		$dirty = false;
+
+		foreach ( $stored as $category => $cookies ) {
+			if ( ! is_array( $cookies ) ) {
+				continue;
+			}
+
+			foreach ( $cookies as $index => $cookie ) {
+				if ( ! is_array( $cookie ) ) {
+					continue;
+				}
+
+				if ( (string) ( $cookie['duration'] ?? '' ) !== ''
+					|| (string) ( $cookie['expiry_bucket'] ?? '' ) !== '' ) {
+					continue;
+				}
+
+				$expires = $cookie['expires'] ?? null;
+
+				// No expiry at all is how a session cookie reaches storage on this path,
+				// and it is also how an incomplete row looks. Both belong in the same
+				// bucket: the policy renders "Session" rather than an empty cell.
+				if ( empty( $expires ) ) {
+					$stored[ $category ][ $index ]['expiry_bucket'] = 'session';
+					$dirty = true;
+					continue;
+				}
+
+				$timestamp = is_numeric( $expires ) ? (int) $expires : strtotime( (string) $expires );
+
+				if ( $timestamp === false || $timestamp <= 0 ) {
+					continue;
+				}
+
+				$days = (int) ceil( ( $timestamp - time() ) / DAY_IN_SECONDS );
+
+				if ( $days > 0 ) {
+					$stored[ $category ][ $index ]['duration'] = (string) $days;
+				} else {
+					$stored[ $category ][ $index ]['expiry_bucket'] = 'session';
+				}
+
+				$dirty = true;
+			}
+		}
+
+		if ( ! $dirty ) {
+			return;
+		}
+
+		if ( ! Update::option( SURECOOKIE_SCANNED_COOKIES_OPTION, $stored ) ) {
+			throw new \RuntimeException( 'Could not write back-filled cookie durations.' );
+		}
+	}
+
+	/**
+	 * Empty page caches filled before the consent cookie names were scoped.
+	 *
+	 * From 1.9.0 the names reach the page in the localized payload instead of as
+	 * JS literals, so a page cached by 1.8.x names neither cookie and the bundle
+	 * fails closed: the banner returns on every cached view and stores nothing.
+	 * Seeded on a fresh install, which has no such page cached (#1347).
+	 *
+	 * @since 1.9.0
+	 * @return void
+	 * @throws \RuntimeException When a cache failed to purge, so the step retries.
+	 */
+	private static function purge_scoped_cookie_payload(): void {
+		if ( ! Cache::purge_all() ) {
+			throw new \RuntimeException( 'a page cache failed to purge' );
+		}
+	}
+
+	/**
+	 * Whether a failed scoped-names purge should hold the version back, so the
+	 * next ready request runs the pass again.
+	 *
+	 * @since 1.9.0
+	 * @return bool True while the purge is pending and attempts remain.
+	 */
+	private static function hold_version_for_purge_retry(): bool {
+		// Once the id is retired, write_ledger() drops it, so it must not hold upgrades.
+		if ( ! isset( self::migrations()['scoped_cookie_payload_purge'] ) || isset( self::read_ledger()['scoped_cookie_payload_purge'] ) ) {
+			delete_option( self::PURGE_ATTEMPTS_OPTION );
+			return false;
+		}
+
+		$attempts = absint( get_option( self::PURGE_ATTEMPTS_OPTION, 0 ) ) + 1;
+
+		if ( $attempts >= self::PURGE_MAX_ATTEMPTS ) {
+			delete_option( self::PURGE_ATTEMPTS_OPTION );
+			return false;
+		}
+
+		Update::option( self::PURGE_ATTEMPTS_OPTION, $attempts, false );
+		return true;
+	}
+
+	/**
+	 * Run the scoped-names purge again whenever a pre-scope build may have
+	 * refilled the page caches since the last one.
+	 *
+	 * The ledger runs each id once, but a rollback to 1.8.x lets the caches fill
+	 * with the old payload again, and the downgrade path never touches the
+	 * ledger. Any upgrade from below 1.9.0 therefore drops the id so the pass
+	 * reruns it. On a first upgrade the id is not recorded yet, so this is a no-op.
+	 *
+	 * @since 1.9.0
+	 * @param string $saved_version Version recorded before this run.
+	 * @return void
+	 */
+	private static function rearm_scoped_cookie_payload_purge( string $saved_version ): void {
+		if ( version_compare( $saved_version, '1.9.0', '>=' ) ) {
+			return;
+		}
+
+		$ledger = self::read_ledger();
+		if ( ! isset( $ledger['scoped_cookie_payload_purge'] ) ) {
+			return;
+		}
+
+		unset( $ledger['scoped_cookie_payload_purge'] );
+
+		// Direct write: write_ledger() merges in the stored row on purpose so a
+		// partial set can never erase a record, which would undo this removal.
+		Update::option( self::LEDGER_OPTION, $ledger );
 	}
 
 	/**
@@ -488,7 +844,7 @@ class Maintenance {
 		$ledger = [];
 
 		foreach ( array_keys( self::migrations() ) as $id ) {
-			if ( in_array( $id, self::SCHEMA_REPAIRS, true ) ) {
+			if ( in_array( $id, self::NEVER_SEEDED, true ) ) {
 				continue;
 			}
 
@@ -867,6 +1223,21 @@ class Maintenance {
 	}
 
 	/**
+	 * Delete catalog pattern names a Known Service install published as cookies.
+	 *
+	 * `_ga_<container-id>` and `_gac_gb_<container-id>` are matchers, not cookies.
+	 * install() minted them anyway, and being `custom` rows no scan reconciles them
+	 * away, so they sat on the public cookie policy. Idempotent by convergence: a
+	 * second pass finds none.
+	 *
+	 * @since 1.5.0
+	 * @return void
+	 */
+	private static function prune_installed_pattern_cookies(): void {
+		Installed_Services::get_instance()->prune_pattern_cookies();
+	}
+
+	/**
 	 * Preserve the full-width banner look on existing installs.
 	 *
 	 * The shipped default for `notice_type` / `notice_position` changed from the
@@ -993,6 +1364,138 @@ class Maintenance {
 		// 1062 duplicate-key error, so a failure is otherwise invisible.
 		if ( self::consent_log_index_count( $table ) < 1 ) {
 			throw new \RuntimeException( 'SureCookie: consent log unique key is still absent after dbDelta.' );
+		}
+	}
+
+	/**
+	 * When a blog was created, as a UTC datetime comparable to a consent timestamp.
+	 *
+	 * Falls back to the epoch so an unreadable date widens the match rather than
+	 * silently skipping every row.
+	 *
+	 * @since 1.7.0
+	 * @param int $blog_id Blog id.
+	 * @return string `Y-m-d H:i:s` in UTC.
+	 */
+	private static function blog_registered_utc( int $blog_id ): string {
+		$details = function_exists( 'get_blog_details' ) ? get_blog_details( $blog_id ) : null;
+		$value   = $details instanceof \WP_Site ? (string) $details->registered : '';
+
+		return $value === '' || $value === '0000-00-00 00:00:00' ? '1970-01-01 00:00:00' : $value;
+	}
+
+	/**
+	 * Record partner blog ids on origin rows that only list partner addresses.
+	 *
+	 * The mirror of the origin backfill, for the other end of the cascade: an origin
+	 * row names its partners by URL, so renaming a PARTNER broke erasure into it. Same
+	 * window - once a partner is renamed its stored address resolves to nothing and the
+	 * link cannot be rebuilt.
+	 *
+	 * @since 1.7.0
+	 * @throws \RuntimeException When the rows cannot be read, so the pass retries.
+	 * @return void
+	 */
+	private static function backfill_forwarded_partner_blog_ids(): void {
+		if ( ! is_multisite() ) {
+			return;
+		}
+
+		global $wpdb;
+
+		$table = ConsentLog::get_instance()->get_tablename();
+
+		// Distinct partner lists, not rows: an origin forwards to the same few
+		// partners, so this stays a handful of statements however large the table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQLPlaceholders.UnsupportedPlaceholder, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- One-time upgrade read; %i is the WP 6.2+ identifier placeholder.
+		$lists = (array) $wpdb->get_col( $wpdb->prepare( 'SELECT DISTINCT forwarded_to FROM %i WHERE is_forwarded = 0 AND forwarded_to IS NOT NULL AND forwarded_to NOT IN ( %s, %s ) AND ( forwarded_blog_ids IS NULL OR forwarded_blog_ids IN ( %s, %s ) )', $table, '', '[]', '', '[]' ) );
+
+		if ( (string) $wpdb->last_error !== '' ) {
+			throw new \RuntimeException( 'SureCookie: cannot read forwarded partners - ' . $wpdb->last_error );
+		}
+
+		foreach ( $lists as $forwarded_to ) {
+			$ids = ConsentLog::forwarded_blog_ids( [ 'forwarded_to' => (string) $forwarded_to ] );
+
+			// Every partner already renamed: nothing resolves, and the rows keep the
+			// addresses they had, which is what they matched on before this column.
+			if ( empty( $ids ) ) {
+				continue;
+			}
+
+			$json = wp_json_encode( $ids );
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQLPlaceholders.UnsupportedPlaceholder, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- One-time upgrade write; %i is the WP 6.2+ identifier placeholder.
+			$wpdb->query( $wpdb->prepare( 'UPDATE %i SET forwarded_blog_ids = %s WHERE is_forwarded = 0 AND forwarded_to = %s AND ( forwarded_blog_ids IS NULL OR forwarded_blog_ids IN ( %s, %s ) )', $table, is_string( $json ) ? $json : '[]', (string) $forwarded_to, '', '[]' ) );
+		}
+	}
+
+	/**
+	 * Stamp the origin's blog id onto rows forwarded before the column existed.
+	 *
+	 * Only possible BEFORE the origin is renamed: afterwards `get_blog_id_from_url()`
+	 * returns 0 and WordPress keeps no address history, so a row still at 0 after this
+	 * runs can never be repaired by a later release (#1377).
+	 *
+	 * Operates on the current blog alone. The ledger is a per-blog option, so each
+	 * subsite repairs the copies it received when its own pass next runs - in admin,
+	 * cron or WP-CLI only ({@see self::should_run_migrations()}) - never as one
+	 * network-wide sweep.
+	 *
+	 * An address later reused by a different subsite resolves to its new occupant,
+	 * which is the same row that address already matched before this column existed.
+	 *
+	 * @since 1.7.0
+	 * @throws \RuntimeException When the rows cannot be read, so the pass retries.
+	 * @return void
+	 */
+	private static function backfill_forwarded_origin_blog_id(): void {
+		// get_blog_id_from_url() is multisite-only, and forwarding is a multisite feature.
+		if ( ! is_multisite() || ! function_exists( 'get_blog_id_from_url' ) ) {
+			return;
+		}
+
+		global $wpdb;
+
+		$table = ConsentLog::get_instance()->get_tablename();
+
+		/*
+		 * Distinct origins, not rows: a partner receives from the few sites that
+		 * picked it, so however many rows there are this is a handful of statements.
+		 * ponytail: each one scans - is_forwarded is a two-value column, so no index
+		 * applies - which is affordable because the pass runs once per blog in admin,
+		 * cron or WP-CLI, never on a page view. Batch by primary key if a real
+		 * network makes it slow.
+		 */
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQLPlaceholders.UnsupportedPlaceholder, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- One-time upgrade read; %i is the WP 6.2+ identifier placeholder.
+		$origins = (array) $wpdb->get_col( $wpdb->prepare( 'SELECT DISTINCT origin_site FROM %i WHERE is_forwarded = 1 AND origin_blog_id = 0 AND origin_site IS NOT NULL AND origin_site != %s', $table, '' ) );
+
+		// wpdb::query() flushes last_error before each query, so this reflects only the
+		// read above. A blog the schema sweep could not reach must not be recorded as
+		// migrated: its rows would stay at 0 past the point where they can be repaired.
+		if ( (string) $wpdb->last_error !== '' ) {
+			throw new \RuntimeException( 'SureCookie: cannot read forwarded origins - ' . $wpdb->last_error );
+		}
+
+		foreach ( $origins as $origin ) {
+			$blog_id = ConsentLog::origin_blog_id( (string) $origin );
+
+			// 0 means the origin has already been renamed. Nothing can recover it, and
+			// the row stays matchable by URL, which is what it was before this column.
+			if ( $blog_id <= 0 ) {
+				continue;
+			}
+
+			/*
+			 * An address can be reused: blog 7 was /alpha, was renamed, and blog 9 was
+			 * later created at /alpha. Rows predating blog 9 are not blog 9's, and
+			 * wp_blogs.registered is the one piece of history WordPress does keep.
+			 * Re-stating the 0 predicate keeps a retry after a crash a no-op.
+			 */
+			$registered = self::blog_registered_utc( $blog_id );
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQLPlaceholders.UnsupportedPlaceholder, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- One-time upgrade write; %i is the WP 6.2+ identifier placeholder.
+			$wpdb->query( $wpdb->prepare( 'UPDATE %i SET origin_blog_id = %d WHERE is_forwarded = 1 AND origin_blog_id = 0 AND origin_site = %s AND timestamp >= %s', $table, $blog_id, $origin, $registered ) );
 		}
 	}
 

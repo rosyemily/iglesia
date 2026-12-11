@@ -1,3 +1,6 @@
+v1.0.10 - 25th November 2026
+- Improvement: The LatePoint action item is now "Take Bookings Online" in its own "Set Up Your Free Booking System" section, opens by default, and starts with the LatePoint setup wizard.
+
 v1.0.9 - 17th August 2026
 - New: Added Sigmize action item to the Finish Setup checklist.
 - Improvement: Setup steps can now complete directly from the checklist instead of sending you to another screen.

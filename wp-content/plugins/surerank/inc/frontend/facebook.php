@@ -14,6 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit; // Exit if accessed directly.
 }
 
+use SureRank\Inc\Functions\Get;
 use SureRank\Inc\Functions\Helper;
 use SureRank\Inc\Functions\Settings;
 use SureRank\Inc\Functions\Validate;
@@ -428,9 +429,9 @@ class Facebook {
 			return $global_meta; // bailed.
 		}
 
-		global $post;
+		$post = Get::queried_post();
 
-		if ( empty( $post ) || ! is_a( $post, 'WP_Post' ) ) {
+		if ( ! $post ) {
 			return $global_meta;
 		}
 
@@ -439,7 +440,8 @@ class Facebook {
 		}
 
 		if ( empty( $global_meta['facebook_modified_time'] ) ) {
-			$global_meta['facebook_modified_time'] = get_post_modified_time( 'c', true, $post );
+			// Site timezone, matching get_the_date() above, so both article times carry the same offset.
+			$global_meta['facebook_modified_time'] = get_post_modified_time( 'c', false, $post );
 		}
 
 		return $global_meta;

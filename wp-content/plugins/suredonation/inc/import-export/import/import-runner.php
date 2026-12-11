@@ -273,6 +273,11 @@ class Import_Runner {
 			$progress['error']        = __( 'The import stopped because of an unexpected error. Please try again.', 'suredonation' );
 			self::cleanup_file( $progress );
 			self::put( $import_id, $progress );
+
+			// Action documented below. Tells Pro the run failed, with the ids
+			// created before the error, so its history can mark it failed.
+			do_action( 'suredonation_import_batch_complete', $import_id, $progress );
+
 			return $progress;
 		}
 

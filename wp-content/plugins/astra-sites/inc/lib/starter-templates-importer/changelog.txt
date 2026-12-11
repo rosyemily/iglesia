@@ -1,3 +1,27 @@
+v1.1.47 - 3-November-2026
+- Fix: A crashed import is no longer reported as a success to a reconnecting import screen — the failure reason is relayed instead, and the import lock now carries an owner token to prevent duplicate concurrent imports.
+
+v1.1.46 - 28-October-2026
+- Fix: Import log entries from the options and content importers now show the real severity and message, so failed imports are easy to spot in the log.
+- Security: Import log messages are now written on a single line, so text from errors or remote sources can no longer add fake entries to the log.
+
+v1.1.45 - 20-October-2026
+- Fix: Content import no longer gets stuck in WordPress Playground; the progress stream header is now a valid Content-Type that Chrome accepts.
+- Fix: Imported template data is no longer lost when the uploads file write fails on hosts with a persistent object cache.
+- Fix: A failed template fetch no longer overwrites the stored template data with empty data.
+- Fix: Site options import failures now report whether the import data file and its database copy exist, to help trace empty data.
+
+v1.1.44 - 30-September-2026
+- Security: Hardened upload file type checks so SVG uploads need the unfiltered HTML capability and XML or JSON files are no longer allowed site-wide by the importer.
+
+v1.1.43 - 17-September-2026
+- Fix: SureMembers URL-based restrictions and blocked-visitor messages now point at the imported site; access groups keep valid publish dates on import.
+
+v1.1.42 - 7-September-2026
+- Fix: SureMembers restrictions now work right after import; the skipped access group priority meta is restored.
+- Fix: SureMembers restriction precedence and rule references now resolve on the imported site.
+- Improvement: Security - Enforced TLS certificate verification on remote image and content downloads during import.
+
 v1.1.41 - 19-August-2026
 - Fix: Import log entries are now buffered and written in batches instead of one locked file write per entry, which kept long import steps within the request limit enforced by some hosts.
 

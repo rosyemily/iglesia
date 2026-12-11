@@ -267,6 +267,7 @@ class Article extends Base {
 				'Article'     => __( 'Article', 'surerank' ),
 				'NewsArticle' => __( 'NewsArticle', 'surerank' ),
 				'BlogPosting' => __( 'BlogPosting', 'surerank' ),
+				'TechArticle' => __( 'TechArticle', 'surerank' ),
 			]
 		);
 	}

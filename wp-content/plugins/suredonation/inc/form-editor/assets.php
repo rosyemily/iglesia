@@ -11,6 +11,7 @@
 namespace SureDonation\Inc\FormEditor;
 
 use SureDonation\Inc\Helper;
+use SureDonation\Inc\Icons\Amount_Icons;
 use SureDonation\Inc\Payments\Payment_Helper;
 use SureDonation\Inc\Traits\Get_Instance;
 use SureDonation\Inc\Post_Types\Donation_Form;
@@ -104,6 +105,11 @@ class Assets {
 			'integrations'              => [
 				'sure_triggers' => Helper::get_ottokit_integration(),
 			],
+			// The Donation Amount block's per-option icons. Shipped from the server
+			// rather than bundled into the editor so the picker, the canvas preview
+			// and the rendered form all draw from one map and cannot drift — and so
+			// the suredonation_amount_icons filter reaches the editor too.
+			'amountIcons'               => Amount_Icons::get_icons(),
 		];
 
 		// Plugin install/activate nonces are a plugin-management capability;
@@ -151,7 +157,7 @@ class Assets {
 	 * own editor, so it is not a case worth defending against here.
 	 *
 	 * @return void
-	 * @since x.x.x
+	 * @since 1.5.1
 	 */
 	public function enqueue_editor_styles() {
 		// `enqueue_block_assets` also fires on the front end, where there is no
@@ -180,7 +186,7 @@ class Assets {
 	 * Whether the current admin screen is the donation form editor.
 	 *
 	 * @return bool
-	 * @since x.x.x
+	 * @since 1.5.1
 	 */
 	private function is_form_editor_screen() {
 		// get_current_screen() lives in an admin include, so it is missing on the
@@ -199,7 +205,7 @@ class Assets {
 	 * Build metadata (dependencies and version) for the editor bundle.
 	 *
 	 * @return array{dependencies: array<int, string>, version: string}
-	 * @since x.x.x
+	 * @since 1.5.1
 	 */
 	private function get_editor_asset() {
 		$editor_asset_file = SUREDONATION_DIR . 'assets/build/editor/editor.asset.php';
@@ -527,7 +533,7 @@ class Assets {
 				'name'       => isset( $notification['name'] ) ? sanitize_text_field( $notification['name'] ) : '',
 				'email_to'   => isset( $notification['email_to'] ) ? sanitize_text_field( $notification['email_to'] ) : '',
 				'subject'    => isset( $notification['subject'] ) ? sanitize_text_field( $notification['subject'] ) : '',
-				'email_body' => isset( $notification['email_body'] ) ? wp_kses_post( $notification['email_body'] ) : '',
+				'email_body' => isset( $notification['email_body'] ) ? Helper::kses_post_svg_safe( $notification['email_body'] ) : '',
 				'from_name'  => isset( $notification['from_name'] ) ? sanitize_text_field( $notification['from_name'] ) : '',
 				'from_email' => isset( $notification['from_email'] ) ? sanitize_text_field( $notification['from_email'] ) : '',
 				'reply_to'   => isset( $notification['reply_to'] ) ? sanitize_text_field( $notification['reply_to'] ) : '',
@@ -574,7 +580,7 @@ class Assets {
 		$allowed_types   = [ 'same page', 'different page', 'custom url' ];
 		$allowed_actions = [ 'hide form', 'reset form' ];
 
-		$message = isset( $data['message'] ) ? wp_kses_post( $data['message'] ) : '';
+		$message = isset( $data['message'] ) ? Helper::kses_post_svg_safe( $data['message'] ) : '';
 
 		$sanitized = [
 			'confirmation_type' => isset( $data['confirmation_type'] ) && in_array( $data['confirmation_type'], $allowed_types, true )

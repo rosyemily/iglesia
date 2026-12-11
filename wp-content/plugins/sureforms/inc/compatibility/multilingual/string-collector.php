@@ -281,21 +281,27 @@ class String_Collector {
 			// reply_to is an email address (or a smart tag resolving to one), not
 			// human-readable copy, so it is intentionally excluded from the
 			// translatable set. from_name can legitimately be a localized display name.
+			// [ meta key, label, editor type ]. The string name stays keyed on
+			// 'body' for continuity, but the value has to be read from
+			// `email_body` - that is what _srfm_email_notification's sanitize
+			// callback stores, so reading 'body' always found nothing and the
+			// message body was never registered for translation at all.
 			$fields = [
-				'subject'   => [ __( 'Subject', 'sureforms' ), 'LINE' ],
-				'body'      => [ __( 'Message body', 'sureforms' ), 'AREA' ],
-				'from_name' => [ __( '"From" name', 'sureforms' ), 'LINE' ],
+				'subject'   => [ 'subject', __( 'Subject', 'sureforms' ), 'LINE' ],
+				'body'      => [ 'email_body', __( 'Message body', 'sureforms' ), 'AREA' ],
+				'from_name' => [ 'from_name', __( '"From" name', 'sureforms' ), 'LINE' ],
 			];
 			/* translators: %d is the notification number. */
 			$notification_group = __( 'Notifications', 'sureforms' ) . '/' . sprintf( __( 'Notification #%d', 'sureforms' ), (int) $index + 1 );
 			foreach ( $fields as $field => $meta ) {
-				$value = isset( $notification[ $field ] ) ? Helper::get_string_value( $notification[ $field ] ) : '';
+				$meta_key = $meta[0];
+				$value    = isset( $notification[ $meta_key ] ) ? Helper::get_string_value( $notification[ $meta_key ] ) : '';
 				$this->register_form_string(
 					$form_id,
 					String_Translator::notification_name( (int) $index, $field ),
 					$value,
-					$notification_group . ': ' . $meta[0],
-					$meta[1]
+					$notification_group . ': ' . $meta[1],
+					$meta[2]
 				);
 			}
 		}
@@ -353,10 +359,11 @@ class String_Collector {
 			$this->register_if_non_empty( 'validation_' . $key, $value );
 		}
 
-		// Common strings rendered server-side in field markup that are NOT stored
-		// per-form (so they never reach a form package): JS-validation fallbacks
-		// and shared field defaults such as the dropdown's empty-state placeholder,
-		// which is only serialized into block markup when a site owner overrides it.
+		// Common strings rendered server-side in field markup that are global rather
+		// than per-form: JS-validation fallbacks and shared field defaults such as the
+		// dropdown's empty-state placeholder. The placeholder is also registered per
+		// form (via String_Translator::block_attribute_value()); this global string is
+		// the fallback when the per-form one is untranslated.
 		$common = [
 			'srfm_required_field'       => 'This field is required.',
 			'srfm_unique_field'         => 'Value needs to be unique.',
@@ -457,30 +464,43 @@ class String_Collector {
 
 			if ( $has_attributes ) {
 				foreach ( $attribute_map[ $block_name ] as $attribute_key ) {
-					if ( ! isset( $attrs[ $attribute_key ] ) || ! is_string( $attrs[ $attribute_key ] ) ) {
-						continue;
-					}
 					$this->register_form_string(
 						$form_id,
 						String_Translator::block_attribute_name( $block_id, $attribute_key ),
-						$attrs[ $attribute_key ],
+						String_Translator::block_attribute_value( $block_name, $attrs, $attribute_key ),
 						$field_group . ': ' . $this->attribute_label( $attribute_key )
 					);
 				}
 			}
 
 			if ( $has_options ) {
+				// Only multi-choice renders optionTitle. Descriptions render only
+				// while showDescriptions is on, so hidden ones are not registered.
+				$option_fields = [ 'label' ];
+				if ( 'srfm/multi-choice' === $block_name ) {
+					$option_fields[] = 'optionTitle';
+					if ( ! empty( $attrs['showDescriptions'] ) ) {
+						$option_fields[] = 'description';
+					}
+				}
 				foreach ( $attrs['options'] as $option_index => $option ) {
-					if ( ! is_array( $option ) || ! isset( $option['label'] ) || ! is_string( $option['label'] ) ) {
+					if ( ! is_array( $option ) ) {
 						continue;
 					}
-					$this->register_form_string(
-						$form_id,
-						String_Translator::block_option_name( $block_id, (int) $option_index ),
-						$option['label'],
-						/* translators: %d is the option number. */
-						$field_group . ': ' . sprintf( __( 'Option %d', 'sureforms' ), (int) $option_index + 1 )
-					);
+					/* translators: %d is the option number. */
+					$option_title = $field_group . ': ' . sprintf( __( 'Option %d', 'sureforms' ), (int) $option_index + 1 );
+					foreach ( $option_fields as $option_field ) {
+						if ( ! isset( $option[ $option_field ] ) || ! is_string( $option[ $option_field ] ) ) {
+							continue;
+						}
+						$this->register_form_string(
+							$form_id,
+							String_Translator::block_option_name( $block_id, (int) $option_index, $option_field ),
+							$option[ $option_field ],
+							'description' === $option_field ? $option_title . ' ' . __( 'description', 'sureforms' ) : $option_title,
+							'description' === $option_field ? 'AREA' : 'LINE'
+						);
+					}
 				}
 			}
 

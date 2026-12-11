@@ -16,6 +16,28 @@ $text = $attributes['text'] ?? '';
 // compare below is always against a known string.
 $text = is_scalar( $text ) ? (string) $text : '';
 
+// Expand shortcodes in the button label so a dynamic Spectra Button matches the
+// core Button in FSE areas (templates, template parts, header/footer). Dynamic
+// blocks store their text in the block-comment attribute JSON; the FSE template
+// pipeline (`_wp_apply_block_content_filters()`) runs `do_shortcode` BEFORE
+// `do_blocks` and never again, so a shortcode here reached the frontend as raw
+// text while the core Button - static inner HTML - was expanded by that early
+// pass. Running it here restores parity in that context. Done BEFORE the kses
+// passes below (and `wp_kses_post()` in view.php) so the shortcode OUTPUT is
+// sanitised.
+//
+// Skipped while `the_content` is running: there the pipeline is
+// `do_blocks` (9) -> `wptexturize` (10) -> `do_shortcode` (11), so the label is
+// already expanded by that priority-11 pass - exactly like the core Button and a
+// paragraph. Expanding here (at priority 9) instead would let `wptexturize` curl
+// the output (straight quotes/dashes become entities) and would unescape `[[..]]`
+// into a real shortcode that priority 11 then executes - both diverging from core.
+// Post Content blocks inside templates still run through `the_content`, so they
+// keep the priority-11 pass. See issue #852.
+if ( false !== strpos( $text, '[' ) && ! doing_filter( 'the_content' ) ) {
+	$text = do_shortcode( $text );
+}
+
 $icon = $attributes['icon'] ?? '';
 
 // The label must never contain an anchor: view.php always wraps it in an <a>,
@@ -186,9 +208,23 @@ $config = array(
 		'css_var'    => '--spectra-icon-color-hover',
 		'class_name' => null,
 	),
+
+	/*
+	 * `shadowHover` is per-device (responsive-controls). The CSS variable is
+	 * emitted per band by the responsive CSS extension, so it must NOT be set
+	 * inline here — an inline declaration outranks a stylesheet rule of any
+	 * specificity, and the desktop value would apply at every width.
+	 *
+	 * The CLASS stays. It is the hook, not the value: `style.scss` applies
+	 * `box-shadow: var(--spectra-shadow-hover)` on `.spectra-shadow-hover:hover`,
+	 * so without it the variable is never read at any breakpoint.
+	 *
+	 * Legacy content that stored the shadow only on the root attribute is
+	 * bridged onto the base layer by `backward_compatibility_block_attributes()`.
+	 */
 	array(
 		'key'        => 'shadowHover',
-		'css_var'    => '--spectra-shadow-hover',
+		'css_var'    => null,
 		'class_name' => 'spectra-shadow-hover',
 	),
 	array(
@@ -230,21 +266,40 @@ if ( ! empty( $attributes['shadowHover'] ) ) {
 	$custom_classes[] = 'spectra-shadow-hover-override';
 }
 
+// Default link requirements for the button Block.
+$has_link = ! empty( $attributes['linkURL'] );
+
+// The `<a>` owns href/target/rel from the block's own link settings; the custom
+// attributes repeater must not override them. That is enforced before any render
+// filter runs by HtmlAttributes::reserve_native_link_attributes(), so no strip is
+// needed here. `aria-label` is deliberately kept overridable: an authored label is
+// more specific than the text-derived default and REPLACES it (see below).
+
 // Get the block wrapper attributes, and extend the styles and classes.
 $wrapper_attributes = BlockAttributes::get_wrapper_attributes( $attributes, $config, array(), $custom_classes );
 
-// Default link requirements for the button Block.
-$has_link = ! empty( $attributes['linkURL'] );
-$target   = '';
-$rel      = '';
-$aria     = '';
+$target = '';
+$rel    = '';
+$aria   = '';
 
 if ( $has_link ) {
 	// Set the target, and keep a default rel string.
 	$target = $attributes['linkTarget'] ?? '_self';
 
-	// Set default aria-label (normal state) - use text content.
-	$aria = $text;
+	// Default aria-label = text, unless the source authored a USABLE one
+	// (`htmlAttributes`). An empty / non-string authored value is not an
+	// accessible name: suppressing the default for it left the link unnamed.
+	$authored_aria = null;
+	if ( ! empty( $attributes['htmlAttributes'] ) && is_array( $attributes['htmlAttributes'] ) ) {
+		// htmlAttributes is an array of { attribute, value } rows — find aria-label.
+		foreach ( $attributes['htmlAttributes'] as $html_attr_entry ) {
+			if ( is_array( $html_attr_entry ) && 'aria-label' === strtolower( trim( (string) ( $html_attr_entry['attribute'] ?? '' ) ) ) ) {
+				$authored_aria = $html_attr_entry['value'] ?? null;
+				break;
+			}
+		}
+	}
+	$aria = ( is_string( $authored_aria ) && '' !== trim( $authored_aria ) ) ? '' : $text;
 
 	// Strip HTML tags from aria-label for better accessibility.
 	if ( '' !== $aria ) {

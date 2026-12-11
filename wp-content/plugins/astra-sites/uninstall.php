@@ -41,6 +41,22 @@ delete_site_option( 'astra-sites-all-site-categories-and-tags' );
 delete_site_option( 'astra-sites-current-page' );
 delete_site_option( 'astra_sites_surecart_mapping_data' );
 
+// Remove any temporary WXR export left behind by an interrupted import.
+$astra_sites_wxr_id = (int) get_option( 'astra_sites_imported_wxr_id', 0 );
+if ( $astra_sites_wxr_id ) {
+	wp_delete_attachment( $astra_sites_wxr_id, true );
+}
+delete_option( 'astra_sites_imported_wxr_id' );
+
+// Remove the capped Elementor demo-data registry and its per-id option blobs.
+$astra_sites_elementor_ids = get_option( 'astra_sites_elementor_data_ids', array() );
+if ( is_array( $astra_sites_elementor_ids ) ) {
+	foreach ( $astra_sites_elementor_ids as $astra_sites_elementor_id ) {
+		delete_option( 'astra_sites_import_elementor_data_' . $astra_sites_elementor_id );
+	}
+}
+delete_option( 'astra_sites_elementor_data_ids' );
+
 // Import state options.
 delete_option( 'astra_sites_import_complete' );
 delete_option( 'astra_sites_batch_process_started' );

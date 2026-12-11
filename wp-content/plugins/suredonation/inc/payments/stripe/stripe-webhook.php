@@ -14,7 +14,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 use SureDonation\Inc\Database\Tables\Donations;
 use SureDonation\Inc\Database\Tables\Donors;
+use SureDonation\Inc\Debug_Log;
 use SureDonation\Inc\Emails\Email_Handler;
+use SureDonation\Inc\Helper;
 use SureDonation\Inc\Payments\Payment_Helper;
 use SureDonation\Inc\Traits\Get_Instance;
 use WP_REST_Request;
@@ -29,6 +31,33 @@ use WP_REST_Server;
  */
 class Stripe_Webhook {
 	use Get_Instance;
+
+	/**
+	 * Statuses a webhook may move a donation out of, keyed by the status it writes.
+	 *
+	 * Stripe delivers at least once and in any order, so a late success must not
+	 * undo a refund or a security review, and a late failure from an earlier
+	 * attempt must not undo the payment that followed it. Admin edits do not go
+	 * through this map; Donations::update_status() stays unguarded for them.
+	 *
+	 * The map is deliberately asymmetric: 'completed' is reachable from 'failed'
+	 * (a retried attempt that finally succeeds), but 'failed' is not reachable from
+	 * 'completed'. Success always wins, which is what keeps out-of-order deliveries
+	 * correct without comparing event timestamps.
+	 *
+	 * The allowed set is passed to Donations::update_status() so it is enforced
+	 * inside the UPDATE (WHERE payment_status IN (...)); that both guards the
+	 * transition and makes two near-simultaneous deliveries for one intent safe.
+	 * Scope: this covers the one-time succeeded/failed paths only -- cancellation
+	 * here and the PayPal and Pro subscription webhooks still write without it.
+	 *
+	 * @var array<string, string[]>
+	 * @since 1.7.3
+	 */
+	private const STATUS_TRANSITIONS = [
+		'completed' => [ 'pending', 'processing', 'failed', 'abandoned' ],
+		'failed'    => [ 'pending', 'processing', 'abandoned' ],
+	];
 
 	/**
 	 * Constructor
@@ -115,7 +144,7 @@ class Stripe_Webhook {
 		$sig_header = $request->get_header( 'stripe_signature' );
 
 		if ( empty( $sig_header ) ) {
-			$this->log_webhook_event( $mode, 'error', 'Missing Stripe signature header' );
+			$this->log_webhook_event( $mode, 'error', 'Missing Stripe signature header', [ 'signature' => 'missing' ] );
 			return new WP_REST_Response( [ 'error' => 'Missing signature' ], 400 );
 		}
 
@@ -124,7 +153,7 @@ class Stripe_Webhook {
 		$event      = $this->verify_webhook_signature( $payload, $sig_header, $mode, $account_id );
 
 		if ( is_wp_error( $event ) ) {
-			$this->log_webhook_event( $mode, 'error', $event->get_error_message() );
+			$this->log_webhook_event( $mode, 'error', $event->get_error_message(), [ 'signature' => $this->describe_signature( $sig_header ) ] );
 			return new WP_REST_Response( [ 'error' => 'Webhook signature verification failed' ], 400 );
 		}
 
@@ -235,8 +264,10 @@ class Stripe_Webhook {
 		}
 
 		// Parse the Stripe-Signature header (format: t=timestamp,v1=signature,...).
-		$timestamp = '';
-		$signature = '';
+		// During signing-secret rotation Stripe sends one v1 per active secret,
+		// so every v1 value is kept and checked, not just the last one.
+		$timestamp  = '';
+		$signatures = [];
 
 		foreach ( explode( ',', $sig_header ) as $part ) {
 			$pair = explode( '=', $part, 2 );
@@ -246,11 +277,11 @@ class Stripe_Webhook {
 			if ( 't' === $pair[0] ) {
 				$timestamp = $pair[1];
 			} elseif ( 'v1' === $pair[0] ) {
-				$signature = $pair[1];
+				$signatures[] = $pair[1];
 			}
 		}
 
-		if ( '' === $timestamp || '' === $signature ) {
+		if ( '' === $timestamp || empty( $signatures ) ) {
 			return false;
 		}
 
@@ -262,7 +293,13 @@ class Stripe_Webhook {
 		// Recompute the expected signature and compare in constant time.
 		$expected_signature = hash_hmac( 'sha256', $timestamp . '.' . $payload, $secret );
 
-		return hash_equals( $expected_signature, $signature );
+		foreach ( $signatures as $signature ) {
+			if ( hash_equals( $expected_signature, $signature ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -300,6 +337,9 @@ class Stripe_Webhook {
 			case 'payment_intent.canceled':
 				return $this->handle_payment_canceled( $event_data, $mode );
 
+			case 'account.updated':
+				return $this->handle_account_updated( $event_data, $mode, $account_id );
+
 			default:
 				/**
 				 * Allow extensions to handle additional webhook events.
@@ -315,6 +355,10 @@ class Stripe_Webhook {
 				 *                         to Stripe so retries stop. Use this for
 				 *                         malformed event data the callback will
 				 *                         never be able to process.
+				 *   - WP_Error with code 'donation_not_found'
+				 *                       : The event belongs to no SureDonation record
+				 *                         (another product on a shared account) and
+				 *                         is acked too. Since 1.7.1.
 				 *   - Any other WP_Error: Transient failure — returned as-is so
 				 *                         Stripe retries on its standard schedule.
 				 *
@@ -341,9 +385,12 @@ class Stripe_Webhook {
 					if ( is_wp_error( $result ) ) {
 						// Drop permanent-failure errors so Stripe stops retrying events
 						// the pro callback will never be able to process (e.g. malformed
-						// event data). Transient errors fall through and are returned
-						// as-is so Stripe retries on its standard schedule.
-						if ( in_array( $result->get_error_code(), [ 'permanent_failure', 'invalid_event' ], true ) ) {
+						// event data), and not-found errors for events that belong to
+						// another product on a shared account - acked here as well so a
+						// Pro build that still reports them does not answer 500.
+						// Transient errors fall through and are returned as-is so Stripe
+						// retries on its standard schedule.
+						if ( in_array( $result->get_error_code(), [ 'permanent_failure', 'invalid_event', 'donation_not_found' ], true ) ) {
 							return true;
 						}
 
@@ -373,6 +420,12 @@ class Stripe_Webhook {
 			return new \WP_Error( 'missing_payment_intent_id', 'Payment intent ID not found in event data' );
 		}
 
+		// A one-time donation stores the payment intent id in transaction_id, but a
+		// recurring one stores the charge id, so a lookup keyed on the intent alone
+		// never matches a subscription payment. Every lookup below therefore falls
+		// back to the intent's own latest_charge, which the event already carries.
+		$charge_id = isset( $data['latest_charge'] ) && is_string( $data['latest_charge'] ) ? $data['latest_charge'] : '';
+
 		// Security: Verify payment amount matches expected amount.
 		// This detects payment amount manipulation attacks.
 		$actual_amount = isset( $data['amount'] ) && is_numeric( $data['amount'] ) ? (int) $data['amount'] : 0;
@@ -381,13 +434,14 @@ class Stripe_Webhook {
 		$amount_verification = Payment_Helper::verify_payment_intent_amount(
 			$payment_intent_id,
 			$actual_amount,
-			$currency
+			$currency,
+			$charge_id
 		);
 
 		if ( is_wp_error( $amount_verification ) ) {
 			// Find donation and mark as suspicious for manual review.
-			$donation = Donations::get_by_transaction_id( $payment_intent_id );
-			if ( $donation && isset( $donation['id'] ) && is_numeric( $donation['id'] ) ) {
+			$donation = self::resolve_donation_for_intent( $payment_intent_id, $charge_id );
+			if ( is_array( $donation ) && isset( $donation['id'] ) && is_numeric( $donation['id'] ) ) {
 				$donation_id = absint( $donation['id'] );
 				$error_data  = $amount_verification->get_error_data();
 				Donations::update_status( $donation_id, 'suspicious' );
@@ -411,19 +465,57 @@ class Stripe_Webhook {
 		}
 
 		// Find donation by transaction ID.
-		$donation = Donations::get_by_transaction_id( $payment_intent_id );
+		$donation = self::resolve_donation_for_intent( $payment_intent_id, $charge_id );
+
+		if ( is_wp_error( $donation ) ) {
+			return $donation;
+		}
 
 		if ( ! $donation || ! isset( $donation['id'] ) || ! is_numeric( $donation['id'] ) ) {
-			return new \WP_Error( 'donation_not_found', 'Donation record not found for transaction: ' . $payment_intent_id );
+			// Not ours. Stripe delivers every event on a connected account to every
+			// endpoint registered against it, so a shared account sends this site
+			// other products' payments (WooCommerce, SureCart, another install).
+			// None of ours can arrive unmatched: the pending row is inserted before
+			// the client secret reaches the browser, and a subscription payment that
+			// races its charge id is only ever acked below. Answering an error made
+			// Stripe retry for days, warn that the endpoint was failing, and fill
+			// the donation-failure log with payments that were never donations.
+			return true;
+		}
+
+		// Pro owns a subscription row: it completes one under a lock and credits
+		// the donor with Donors::record_donation(), which writes no
+		// record_donation_once() marker -- so finishing the one-time path here
+		// would complete the row outside that lock and credit the donor twice.
+		// Acked rather than retried: the charge id just proved the event is ours.
+		if ( in_array( $donation['donation_type'] ?? '', [ 'recurring', 'renewal' ], true ) ) {
+			return true;
 		}
 
 		$donation_id = absint( $donation['id'] );
+		$old_status  = Helper::get_string_value( $donation['payment_status'] ?? '' );
 
-		// Update donation status to completed.
-		$updated = Donations::update_status( $donation_id, 'completed' );
+		// Move the row to completed only from a status the map allows, enforced
+		// inside the write so two concurrent deliveries cannot both pass and race.
+		$updated = Donations::update_status( $donation_id, 'completed', self::STATUS_TRANSITIONS['completed'] );
 
-		if ( ! $updated ) {
+		if ( false === $updated ) {
 			return new \WP_Error( 'update_failed', 'Failed to update donation record' );
+		}
+
+		if ( 0 === $updated ) {
+			// The transition did not apply: the row is already completed, sits in a
+			// status completion must not overwrite (refunded, suspicious), or a
+			// concurrent delivery won the write.
+			if ( 'completed' === $old_status ) {
+				// Redelivery. The frontend may have died between completing the
+				// row and crediting the donor, so keep that idempotent backup.
+				$this->credit_donor_once( $donation, $donation_id );
+			} else {
+				$this->log_ignored_transition( $donation_id, $old_status, 'payment_intent.succeeded', $payment_intent_id, $mode );
+			}
+			// Acked, so Stripe stops retrying an event that must not apply.
+			return true;
 		}
 
 		// Get fees covered from donation record.
@@ -443,21 +535,11 @@ class Stripe_Webhook {
 		);
 
 		// Update donor statistics.
-		if ( ! empty( $donation['donor_id'] ) ) {
-			$donor_id_val = $donation['donor_id'];
-			$amount_val   = $donation['amount'] ?? 0;
-			$donor_id     = is_numeric( $donor_id_val ) ? (int) $donor_id_val : 0;
-			$amount       = is_numeric( $amount_val ) ? (float) $amount_val : 0.0;
-			if ( $donor_id > 0 ) {
-				Donors::record_donation( $donor_id, $amount );
-			}
-		}
+		$this->credit_donor_once( $donation, $donation_id );
 
 		// Send confirmation emails if not already sent by complete_donation().
-		// Skip for recurring/renewal donations — pro plugin handles subscription emails.
-		$was_pending     = 'pending' === ( $donation['payment_status'] ?? '' );
-		$is_subscription = in_array( $donation['donation_type'] ?? '', [ 'recurring', 'renewal' ], true );
-		if ( $was_pending && ! $is_subscription ) {
+		// Subscription rows returned above; Pro sends theirs.
+		if ( ! Email_Handler::has_sent( $donation_id, Email_Handler::EVENT_DONATION_COMPLETED ) ) {
 			$campaign_id   = isset( $donation['campaign_id'] ) && is_numeric( $donation['campaign_id'] ) ? absint( $donation['campaign_id'] ) : 0;
 			$form_id       = isset( $donation['form_id'] ) && is_numeric( $donation['form_id'] ) ? absint( $donation['form_id'] ) : 0;
 			$donation_data = [
@@ -494,16 +576,36 @@ class Stripe_Webhook {
 		}
 
 		// Find donation by transaction ID.
-		$donation = Donations::get_by_transaction_id( $payment_intent_id );
+		$donation = self::find_donation( [ $payment_intent_id ] );
 
+		if ( is_wp_error( $donation ) ) {
+			return $donation;
+		}
+
+		// Not ours (another product on a shared account); see handle_payment_succeeded().
 		if ( ! $donation || ! isset( $donation['id'] ) || ! is_numeric( $donation['id'] ) ) {
-			return new \WP_Error( 'donation_not_found', 'Donation record not found' );
+			return true;
 		}
 
 		$donation_id = absint( $donation['id'] );
+		$old_status  = Helper::get_string_value( $donation['payment_status'] ?? '' );
 
-		// Update donation status to failed.
-		Donations::update_status( $donation_id, 'failed' );
+		// A redelivered failure is a silent no-op; a failure from an earlier attempt
+		// must not overwrite the payment that succeeded after it. The allowed-from
+		// set is enforced inside the write, so concurrent deliveries cannot both
+		// apply and a late failure cannot clobber a completed row.
+		$updated = Donations::update_status( $donation_id, 'failed', self::STATUS_TRANSITIONS['failed'] );
+
+		if ( false === $updated ) {
+			return new \WP_Error( 'update_failed', 'Failed to update donation record' );
+		}
+
+		if ( 0 === $updated ) {
+			if ( 'failed' !== $old_status ) {
+				$this->log_ignored_transition( $donation_id, $old_status, 'payment_intent.payment_failed', $payment_intent_id, $mode );
+			}
+			return true;
+		}
 
 		// Get error message safely.
 		$error_message = '';
@@ -542,6 +644,63 @@ class Stripe_Webhook {
 	}
 
 	/**
+	 * Record that an event was not applied because of the donation's status.
+	 *
+	 * @param int    $donation_id       Donation ID.
+	 * @param string $status            Status the donation kept.
+	 * @param string $event_type        Stripe event type.
+	 * @param string $payment_intent_id Payment intent ID.
+	 * @param string $mode              Payment mode.
+	 * @return void
+	 * @since 1.7.3
+	 */
+	private function log_ignored_transition( $donation_id, $status, $event_type, $payment_intent_id, $mode ) {
+		Donations::add_log(
+			$donation_id,
+			'webhook_ignored',
+			sprintf(
+				/* translators: 1: Stripe event type, 2: donation payment status. */
+				__( 'Ignored %1$s: the donation is already "%2$s".', 'suredonation' ),
+				$event_type,
+				$status
+			),
+			[
+				'payment_intent_id' => $payment_intent_id,
+				'mode'              => $mode,
+			]
+		);
+	}
+
+	/**
+	 * Credit the donor's totals for a completed donation, once.
+	 *
+	 * The client-side confirm records this too. Whichever arrives first wins;
+	 * the other is a no-op, so a donor's total is not doubled when both run.
+	 *
+	 * @param array<string, mixed> $donation    Donation row.
+	 * @param int                  $donation_id Donation ID.
+	 * @return void
+	 * @since 1.7.3
+	 */
+	private function credit_donor_once( $donation, $donation_id ) {
+		if ( empty( $donation['donor_id'] ) ) {
+			return;
+		}
+
+		$donor_id_val = $donation['donor_id'];
+		$donor_id     = is_numeric( $donor_id_val ) ? (int) $donor_id_val : 0;
+		if ( $donor_id <= 0 ) {
+			return;
+		}
+
+		$amount       = Donations::get_charged_amount( $donation );
+		$currency_val = $donation['currency'] ?? '';
+		$rate_raw     = $donation['exchange_rate'] ?? null;
+		$rate_val     = is_numeric( $rate_raw ) ? (string) $rate_raw : null;
+		Donors::record_donation_once( $donor_id, $amount, $donation_id, is_string( $currency_val ) ? $currency_val : '', $rate_val );
+	}
+
+	/**
 	 * Handle charge.refund.updated event.
 	 *
 	 * This event is triggered when a refund status changes, including when created from Stripe dashboard.
@@ -560,20 +719,16 @@ class Stripe_Webhook {
 		$payment_intent_id = isset( $refund['payment_intent'] ) && is_string( $refund['payment_intent'] ) ? $refund['payment_intent'] : '';
 		$charge_id         = isset( $refund['charge'] ) && is_string( $refund['charge'] ) ? $refund['charge'] : '';
 
-		$donation = null;
+		// Try the payment intent first, then the charge ID as a fallback.
+		$donation = self::find_donation( [ $payment_intent_id, $charge_id ] );
 
-		// Method 1: Try to find donation by payment_intent.
-		if ( ! empty( $payment_intent_id ) ) {
-			$donation = Donations::get_by_transaction_id( $payment_intent_id );
+		if ( is_wp_error( $donation ) ) {
+			return $donation;
 		}
 
-		// Method 2: Try to find by charge ID as fallback.
-		if ( ! $donation && ! empty( $charge_id ) ) {
-			$donation = Donations::get_by_transaction_id( $charge_id );
-		}
-
+		// Not ours (another product on a shared account); see handle_payment_succeeded().
 		if ( ! $donation || ! isset( $donation['id'] ) || ! is_numeric( $donation['id'] ) ) {
-			return new \WP_Error( 'donation_not_found', 'Donation record not found for refund' );
+			return true;
 		}
 
 		$donation_id = absint( $donation['id'] );
@@ -786,10 +941,15 @@ class Stripe_Webhook {
 		}
 
 		// Find donation by transaction ID.
-		$donation = Donations::get_by_transaction_id( $payment_intent_id );
+		$donation = self::find_donation( [ $payment_intent_id ] );
 
+		if ( is_wp_error( $donation ) ) {
+			return $donation;
+		}
+
+		// Not ours (another product on a shared account); see handle_payment_succeeded().
 		if ( ! $donation || ! isset( $donation['id'] ) || ! is_numeric( $donation['id'] ) ) {
-			return new \WP_Error( 'donation_not_found', 'Donation record not found' );
+			return true;
 		}
 
 		$donation_id = absint( $donation['id'] );
@@ -812,7 +972,126 @@ class Stripe_Webhook {
 	}
 
 	/**
+	 * Handle an account.updated event.
+	 *
+	 * Keeps the stored capability snapshot honest. Stripe can restrict an
+	 * account long after connect, and the connect-time check alone would leave
+	 * the settings warning silently out of date — the exact failure this whole
+	 * feature exists to end. The event payload *is* the account object, so this
+	 * costs no API call.
+	 *
+	 * The account is taken from the webhook secret that verified the event, not
+	 * from the payload: only one account's signing secret can have produced it,
+	 * and trusting `data.object.id` would let a verified event write state onto
+	 * a different connected account.
+	 *
+	 * @param array<string, mixed> $data       Account object from the event.
+	 * @param string               $mode       Payment mode.
+	 * @param string               $account_id Connected account whose secret verified the event.
+	 * @return bool True once recorded, or when there is nothing to record it against.
+	 * @since 1.5.1
+	 */
+	private function handle_account_updated( $data, $mode, $account_id = '' ) {
+		if ( ! is_string( $account_id ) || '' === $account_id ) {
+			// Nothing to attribute the state to. Permanent: a retry produces the
+			// same event with the same missing context, so ack it and stop. An
+			// error here answered 500: only the extension filter's errors are
+			// screened for permanent codes, so this one was retried for days.
+			return true;
+		}
+
+		if ( ! is_array( $data ) || empty( $data ) ) {
+			return true;
+		}
+
+		$updated = Stripe_Helper::update_account_fields(
+			$account_id,
+			[ "{$mode}_account_state" => Stripe_Helper::extract_account_state( $data ) ]
+		);
+
+		if ( ! $updated ) {
+			// The account is no longer stored (disconnected between the event
+			// being sent and processed). Nothing to record, and retrying will
+			// not bring it back.
+			return true;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Resolve the donation a payment intent belongs to.
+	 *
+	 * A one-time donation stores the payment intent id in `transaction_id`; a
+	 * recurring one stores the charge id instead (see Pro's subscription handler,
+	 * which records `latest_charge`). A lookup keyed on the intent alone therefore
+	 * misses every subscription payment, which is why the intent's own
+	 * `latest_charge` is tried second.
+	 *
+	 * @param string $payment_intent_id Stripe payment intent id.
+	 * @param string $charge_id         The intent's latest charge id, when the event carried one.
+	 *
+	 * @return array<string, mixed>|null|\WP_Error The donation row, null when none
+	 *                                             matches, or WP_Error when a lookup
+	 *                                             failed (see find_donation()).
+	 *
+	 * @since 1.7.0
+	 */
+	private static function resolve_donation_for_intent( $payment_intent_id, $charge_id = '' ) {
+		return self::find_donation( [ $payment_intent_id, $charge_id ] );
+	}
+
+	/**
+	 * Find the donation recorded under the first of these Stripe ids that matches.
+	 *
+	 * A failed query is returned as an error, never read as "no row". An event
+	 * that matches nothing is acked as another product's, so a lookup lost to a
+	 * lock timeout or a dropped connection would otherwise drop one of ours for
+	 * good. The error answers 500 and Stripe's retry finds the row.
+	 *
+	 * @param array<int, string> $transaction_ids Ids to try, in order. Empty ones are skipped.
+	 *
+	 * @return array<string, mixed>|null|\WP_Error The donation row, null when none matches,
+	 *                                             or WP_Error when a lookup failed.
+	 *
+	 * @since 1.7.1
+	 */
+	private static function find_donation( array $transaction_ids ) {
+		global $wpdb;
+
+		foreach ( $transaction_ids as $transaction_id ) {
+			// get_by_transaction_id() runs no query for these, so last_error below would be another query's.
+			if ( empty( $transaction_id ) ) {
+				continue;
+			}
+
+			$donation = Donations::get_by_transaction_id( $transaction_id );
+
+			if ( is_array( $donation ) ) {
+				return $donation;
+			}
+
+			// wpdb clears last_error at the start of every query, so this is the lookup's own.
+			if ( '' !== $wpdb->last_error ) {
+				return new \WP_Error( 'donation_lookup_failed', 'Donation lookup failed with a database error' );
+			}
+		}
+
+		return null;
+	}
+
+	/**
 	 * Log webhook event.
+	 *
+	 * Two sinks, deliberately. The transient is the webhook health indicator the
+	 * settings screen reads: one record per mode, overwritten, holding only the
+	 * latest state. That is the right shape for "is the webhook working right
+	 * now" and the wrong shape for everything else, because the previous error
+	 * is gone the moment a second one lands and the whole thing expires in a day.
+	 *
+	 * The debug log is the history. Failures only, so a working webhook writes
+	 * nothing, and a retry storm collapses into one line with a repeat count
+	 * rather than three days of identical entries.
 	 *
 	 * @param string               $mode    Payment mode.
 	 * @param string               $type    Event type (began, success, failure, error).
@@ -822,6 +1101,61 @@ class Stripe_Webhook {
 	 * @since 0.0.1
 	 */
 	private function log_webhook_event( $mode, $type, $message, $data = [] ) {
+		if ( 'success' === $type ) {
+			// Events are getting through again, so the warning goes. Only this
+			// category: a webhook working says nothing about whether the receipt
+			// it triggered was sent or the renewal it belongs to ran.
+			//
+			// And only Stripe's. A site running both gateways was having its
+			// PayPal payment fault wiped by the next Stripe donation, including
+			// the one that says PayPal took the money and we failed to record
+			// it.
+			Debug_Log::clear_category( 'payment', $mode, 'stripe' );
+		}
+
+		if ( in_array( $type, [ 'failure', 'error' ], true ) ) {
+			// Whether it verified, never the signature value. Nobody has ever read
+			// one usefully, and this is the only question asked of it.
+			$signature = Helper::get_string_value( $data['signature'] ?? ( 'error' === $type ? 'unverified' : 'present' ) );
+			$verified  = 'present' === $signature;
+
+			// Anything that did not verify was written by whoever chose to post to
+			// a public route, so it is recorded once an hour per reason rather than
+			// once per request. Without this a few thousand requests spend the
+			// file's whole 1 MB on the fact that somebody is probing, and real
+			// failures stop being written at all.
+			//
+			// A verified delivery that failed in processing is always recorded:
+			// Stripe sent it, so there is a real event behind it.
+			if ( $verified || Debug_Log::throttle( 'stripe:webhook:' . $mode . ':' . $signature ) ) {
+				Debug_Log::append(
+					[
+						'type'             => 'webhook',
+						'gateway'          => 'stripe',
+						'mode'             => $mode,
+						'source'           => 'stripe:webhook',
+						'message'          => $message,
+						// The event type, not its payload. The payload carries the
+						// customer object, the donor's email and the amount, and it
+						// stays where it already is - behind the Stripe dashboard
+						// login, retrievable by someone who is already authorised.
+						'code'             => Helper::get_string_value( $data['type'] ?? '' ),
+						// Only from a delivery that verified. On one that did not,
+						// the id is a value the sender chose, and it is part of what
+						// makes two entries the same failure - so an unverified
+						// writer could hand every request a fresh id and defeat the
+						// collapsing that keeps a retry storm down to one line.
+						'webhook_event_id' => $verified ? Helper::get_string_value( $data['id'] ?? '' ) : '',
+						'signature'        => $signature,
+					],
+					// Stripe sent an event about money that moved, and we did not
+					// record it. That is the books being wrong, not a donor being
+					// unable to give - a different problem with a different fix.
+					'payment'
+				);
+			}
+		}
+
 		$transient_key = "suredonation_webhook_{$mode}_status";
 		$status        = get_transient( $transient_key );
 
@@ -853,6 +1187,47 @@ class Stripe_Webhook {
 		}
 
 		set_transient( $transient_key, $status, DAY_IN_SECONDS );
+	}
+
+	/**
+	 * Whether the supplied signature header is shaped like one of Stripe's.
+	 *
+	 * The invariant: nothing this function returns is ever counted as a fault,
+	 * because nothing it sees is evidence of one. The header's format is
+	 * published by Stripe, so a well-formed header proves only that whoever
+	 * sent it has read the documentation. A rejected signature here is
+	 * indistinguishable from a rotated signing secret, and the dashboard
+	 * warning is reserved for things the sender had to prove. PayPal's relay
+	 * path can say more only because it matches a value that never leaves the
+	 * server first.
+	 *
+	 * The rotated-secret case keeps the log file: every rejection is written
+	 * there with its reason. What it loses is the dashboard warning, which is a
+	 * real cost rather than a technicality. The settings screen's webhook
+	 * health transient does not cover it - that value is written by
+	 * log_webhook_event() and read by nothing. Surfacing an unverifiable
+	 * rejection safely would mean a warning that says "webhooks cannot be
+	 * verified" rather than "the money reached your gateway", and that warning
+	 * does not exist yet.
+	 *
+	 * Shape only, and deliberately so: it is a filter for accidents, not a
+	 * security control. The verification below it is the security control.
+	 *
+	 * @param string $sig_header Raw Stripe-Signature header.
+	 * @return string 'missing' with no header, 'unverified' when it is shaped like
+	 *                a signature, 'malformed' otherwise. Never 'invalid'.
+	 * @since 1.7.0
+	 */
+	private function describe_signature( $sig_header ) {
+		$header = Helper::get_string_value( $sig_header );
+
+		if ( '' === trim( $header ) ) {
+			return 'missing';
+		}
+
+		$shaped = 1 === preg_match( '/\bt=\d+/', $header ) && 1 === preg_match( '/\bv1=[a-f0-9]{64}/i', $header );
+
+		return $shaped ? 'unverified' : 'malformed';
 	}
 
 	/**

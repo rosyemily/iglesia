@@ -85,7 +85,7 @@ class Privacy_Settings {
 	 */
 	public static function get_retention_period_options() {
 		$options = [
-			'none' => __( 'None', 'suredonation' ),
+			'none' => __( 'No minimum', 'suredonation' ),
 		];
 
 		for ( $years = 1; $years <= 10; $years++ ) {
@@ -123,10 +123,10 @@ class Privacy_Settings {
 			'contact_consent_required'      => ! empty( $raw['contact_consent_required'] ),
 			'contact_consent_label'         => isset( $raw['contact_consent_label'] ) ? sanitize_text_field( Helper::get_string_value( $raw['contact_consent_label'] ) ) : '',
 			'privacy_policy_field'          => ! empty( $raw['privacy_policy_field'] ),
-			'privacy_policy_text'           => isset( $raw['privacy_policy_text'] ) ? wp_kses_post( Helper::get_string_value( $raw['privacy_policy_text'] ) ) : '',
+			'privacy_policy_text'           => isset( $raw['privacy_policy_text'] ) ? Helper::kses_post_svg_safe( $raw['privacy_policy_text'] ) : '',
 			'privacy_page_id'               => isset( $raw['privacy_page_id'] ) ? absint( Helper::get_string_value( $raw['privacy_page_id'] ) ) : 0,
 			'terms_conditions_field'        => ! empty( $raw['terms_conditions_field'] ),
-			'terms_conditions_text'         => isset( $raw['terms_conditions_text'] ) ? wp_kses_post( Helper::get_string_value( $raw['terms_conditions_text'] ) ) : '',
+			'terms_conditions_text'         => isset( $raw['terms_conditions_text'] ) ? Helper::kses_post_svg_safe( $raw['terms_conditions_text'] ) : '',
 			'terms_page_id'                 => isset( $raw['terms_page_id'] ) ? absint( Helper::get_string_value( $raw['terms_page_id'] ) ) : 0,
 		];
 	}

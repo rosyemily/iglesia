@@ -7,6 +7,10 @@
 
 namespace SureDonation\Inc\API;
 
+use SureDonation\Inc\Admin\Admin;
+use SureDonation\Inc\Admin\Caching_Plugins;
+use SureDonation\Inc\Debug_Log;
+use SureDonation\Inc\Emails\Email_Reports;
 use SureDonation\Inc\Helper;
 use SureDonation\Inc\Payments\Payment_Helper;
 use WP_Error;
@@ -62,14 +66,14 @@ class Settings_API {
 	public function get_endpoints() {
 		return [
 			// Get currency data for block editor (public endpoint).
-			'/settings'                 => [
+			'/settings'                    => [
 				'methods'             => WP_REST_Server::READABLE,
 				'callback'            => [ $this, 'get_currency_settings' ],
 				'permission_callback' => '__return_true',
 			],
 
 			// Get and update general settings.
-			'/settings/general'         => [
+			'/settings/general'            => [
 				[
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => [ $this, 'get_settings' ],
@@ -83,7 +87,7 @@ class Settings_API {
 			],
 
 			// Get available currencies.
-			'/settings/currencies'      => [
+			'/settings/currencies'         => [
 				'methods'             => WP_REST_Server::READABLE,
 				'callback'            => [ $this, 'get_currencies' ],
 				'permission_callback' => [ $this, 'check_permissions' ],
@@ -92,7 +96,7 @@ class Settings_API {
 			// Email notifications are managed per-form via post meta.
 			// See inc/form-editor/assets.php for the form-level email system.
 			// AI settings.
-			'/settings/ai'              => [
+			'/settings/ai'                 => [
 				[
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => [ $this, 'get_ai_settings' ],
@@ -106,7 +110,7 @@ class Settings_API {
 			],
 
 			// Spam protection settings.
-			'/settings/spam-protection' => [
+			'/settings/spam-protection'    => [
 				[
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => [ $this, 'get_spam_protection_settings' ],
@@ -120,7 +124,7 @@ class Settings_API {
 			],
 
 			// Miscellaneous settings (usage tracking, etc.).
-			'/settings/misc'            => [
+			'/settings/misc'               => [
 				[
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => [ $this, 'get_misc_settings' ],
@@ -131,8 +135,14 @@ class Settings_API {
 					'callback'            => [ $this, 'update_misc_settings' ],
 					'permission_callback' => [ $this, 'check_permissions' ],
 					'args'                => [
+						// validate_callback is not optional here. register_rest_route()
+						// adds no default one, and rest_sanitize_boolean() maps only
+						// 'false' and '0' to false - every other non-empty string,
+						// including 'no' and 'off', casts to TRUE. Without validation
+						// `usage_tracking=no` would opt the site in rather than out.
 						'usage_tracking' => [
 							'type'              => 'boolean',
+							'validate_callback' => 'rest_validate_request_arg',
 							'sanitize_callback' => 'rest_sanitize_boolean',
 						],
 					],
@@ -140,7 +150,7 @@ class Settings_API {
 			],
 
 			// Donor management settings.
-			'/settings/donor'           => [
+			'/settings/donor'              => [
 				[
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => [ $this, 'get_donor_settings' ],
@@ -151,7 +161,14 @@ class Settings_API {
 					'callback'            => [ $this, 'update_donor_settings' ],
 					'permission_callback' => [ $this, 'check_permissions' ],
 					'args'                => [
-						'create_wp_user' => [
+						'create_wp_user'      => [
+							'type'              => 'boolean',
+							'sanitize_callback' => 'rest_sanitize_boolean',
+						],
+						// Registered so the handler's (bool) cast receives a real
+						// boolean: a form-encoded "false" would otherwise cast to true
+						// and switch moderation ON when the admin asked for OFF.
+						'hold_donor_comments' => [
 							'type'              => 'boolean',
 							'sanitize_callback' => 'rest_sanitize_boolean',
 						],
@@ -160,7 +177,7 @@ class Settings_API {
 			],
 
 			// Form validation default messages.
-			'/settings/validation'      => [
+			'/settings/validation'         => [
 				[
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => [ $this, 'get_validation_settings' ],
@@ -174,7 +191,7 @@ class Settings_API {
 			],
 
 			// Privacy settings (data retention, consent, privacy/terms fields).
-			'/settings/privacy'         => [
+			'/settings/privacy'            => [
 				[
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => [ $this, 'get_privacy_settings' ],
@@ -187,13 +204,348 @@ class Settings_API {
 				],
 			],
 
-			// Send test email.
-			'/settings/email/test'      => [
+			// Email Reports (weekly donation digest).
+			'/settings/email-reports'      => [
+				[
+					'methods'             => WP_REST_Server::READABLE,
+					'callback'            => [ $this, 'get_email_reports_settings' ],
+					'permission_callback' => [ $this, 'check_permissions' ],
+				],
+				[
+					'methods'             => WP_REST_Server::EDITABLE,
+					'callback'            => [ $this, 'update_email_reports_settings' ],
+					'permission_callback' => [ $this, 'check_permissions' ],
+				],
+			],
+
+			// Send this week's report now, to the addresses in the request.
+			'/settings/email-reports/test' => [
 				'methods'             => WP_REST_Server::CREATABLE,
-				'callback'            => [ $this, 'send_test_email' ],
+				'callback'            => [ $this, 'send_test_email_report' ],
 				'permission_callback' => [ $this, 'check_permissions' ],
 			],
+
+			// Debug log state and the on/off switch. The log file itself is not
+			// served here: it is downloaded over admin-ajax, which can send a
+			// file body, and deleted through the endpoint below.
+			'/settings/logs'               => [
+				[
+					'methods'             => WP_REST_Server::READABLE,
+					'callback'            => [ $this, 'get_log_settings' ],
+					'permission_callback' => [ $this, 'check_permissions' ],
+				],
+				[
+					'methods'             => WP_REST_Server::EDITABLE,
+					'callback'            => [ $this, 'update_log_settings' ],
+					'permission_callback' => [ $this, 'check_permissions' ],
+					'args'                => [
+						'enabled' => [
+							'type'              => 'boolean',
+							'sanitize_callback' => 'rest_sanitize_boolean',
+						],
+					],
+				],
+			],
+
+			// Delete the log file.
+			'/settings/logs/clear'         => [
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => [ $this, 'clear_log' ],
+				'permission_callback' => [ $this, 'check_permissions' ],
+			],
+
+			// Dismiss an advisory row on the dashboard's Donation Checks card.
+			// Only the two advisory rows can be dismissed; the failure rows
+			// clear themselves when the fault stops.
+			'/settings/checks/dismiss'     => [
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => [ $this, 'dismiss_check' ],
+				'permission_callback' => [ $this, 'check_permissions' ],
+				'args'                => [
+					'id' => [
+						'type'     => 'string',
+						'required' => true,
+						'enum'     => [ 'caching_plugin', 'form_load' ],
+					],
+				],
+			],
+
+			// The support report. Its own endpoint, fetched only when someone
+			// asks for it, because the log excerpt inside it is partly written
+			// by anonymous callers and has no business being localized onto
+			// every admin page as part of the bootstrap payload.
+			'/settings/logs/report'        => [
+				'methods'             => WP_REST_Server::READABLE,
+				'callback'            => [ $this, 'get_log_report' ],
+				'permission_callback' => [ $this, 'check_permissions' ],
+				'args'                => [
+					// Naming a category also returns the pre-addressed support
+					// email for it, which is the dashboard card's Contact Support
+					// button. Same reason as the report itself: it embeds the
+					// excerpt, so it is built when it is asked for.
+					'category' => [
+						'type'              => 'string',
+						'required'          => false,
+						'enum'              => Debug_Log::CATEGORIES,
+						'validate_callback' => static function ( $value ) {
+							return in_array( $value, Debug_Log::CATEGORIES, true );
+						},
+					],
+				],
+			],
 		];
+	}
+
+	/**
+	 * Dismiss an advisory Donation Checks row.
+	 *
+	 * 'caching_plugin' is remembered against the active plugin, so the row
+	 * comes back for a different one. 'form_load' clears the recorded load
+	 * failures: nothing reports a load that worked, so this is how the site
+	 * owner says they have dealt with it, and a new run of failures raises the
+	 * row again.
+	 *
+	 * @param WP_REST_Request $request Request object.
+	 * @return WP_REST_Response
+	 * @since 1.7.3
+	 */
+	public function dismiss_check( $request ) {
+		$id = Helper::get_string_value( $request->get_param( 'id' ) );
+
+		if ( 'caching_plugin' === $id ) {
+			$dismissed = Caching_Plugins::dismiss();
+		} else {
+			Debug_Log::clear_category( 'form_load' );
+			$dismissed = true;
+		}
+
+		return new WP_REST_Response( [ 'success' => $dismissed ], 200 );
+	}
+
+	/**
+	 * Build the support report for the current site.
+	 *
+	 * @param WP_REST_Request $request Request object.
+	 * @return WP_REST_Response
+	 * @since 1.7.0
+	 */
+	public function get_log_report( $request ) {
+		$category = Helper::get_string_value( $request->get_param( 'category' ) );
+
+		$response = [
+			'success' => true,
+			'report'  => Debug_Log::get_support_report(),
+		];
+
+		if ( in_array( $category, Debug_Log::CATEGORIES, true ) ) {
+			$response['mailto'] = Admin::get_instance()->get_support_contact_url( $category );
+		}
+
+		return new WP_REST_Response( $response, 200 );
+	}
+
+	/**
+	 * Get the debug log state.
+	 *
+	 * Returns what the Logs screen needs to render without downloading the file:
+	 * whether logging is on, whether there is anything to download, how large it
+	 * is and whether it has stopped accepting writes.
+	 *
+	 * @param WP_REST_Request $request Request object.
+	 * @return WP_REST_Response
+	 * @since 1.7.0
+	 */
+	public function get_log_settings( $request ) {
+		unset( $request ); // Unused parameter.
+
+		// Read paths expire a stale file too. Otherwise a site whose donations
+		// stopped failing keeps the log past its retention window for as long as
+		// nothing writes to it, which is precisely the case retention exists for.
+		Debug_Log::maybe_expire();
+
+		$size = Debug_Log::get_file_size();
+
+		return new WP_REST_Response(
+			[
+				'success'  => true,
+				'settings' => [
+					'enabled'        => Debug_Log::is_enabled(),
+					'has_log'        => $size > 0,
+					'size'           => $size,
+					'max_size'       => Debug_Log::MAX_FILE_SIZE,
+					'is_full'        => Debug_Log::is_full(),
+					'browser_paused' => Debug_Log::is_browser_paused(),
+					'retention_days' => Debug_Log::RETENTION_DAYS,
+				],
+			],
+			200
+		);
+	}
+
+	/**
+	 * Turn debug logging on or off.
+	 *
+	 * Switching off deliberately leaves the file in place. The two actions read
+	 * differently to a site owner - "stop recording" is not "delete what you
+	 * already recorded" - and someone who has just been asked for the log by
+	 * support would lose it by turning logging off first.
+	 *
+	 * @param WP_REST_Request $request Request object.
+	 * @return WP_REST_Response
+	 * @since 1.7.0
+	 */
+	public function update_log_settings( $request ) {
+		$enabled = $request->get_param( 'enabled' );
+
+		if ( null !== $enabled ) {
+			Helper::update_suredonation_option( Debug_Log::SETTING_KEY, (bool) $enabled );
+		}
+
+		return new WP_REST_Response(
+			[
+				'success' => true,
+				'message' => __( 'Settings saved', 'suredonation' ),
+			],
+			200
+		);
+	}
+
+	/**
+	 * Delete the debug log file.
+	 *
+	 * @param WP_REST_Request $request Request object.
+	 * @return WP_REST_Response
+	 * @since 1.7.0
+	 */
+	public function clear_log( $request ) {
+		unset( $request ); // Unused parameter.
+
+		$cleared = Debug_Log::clear();
+
+		return new WP_REST_Response(
+			[
+				'success' => $cleared,
+				'message' => $cleared
+					? __( 'Log cleared.', 'suredonation' )
+					: __( 'The log file could not be deleted. Check the permissions on your uploads folder.', 'suredonation' ),
+			],
+			$cleared ? 200 : 500
+		);
+	}
+
+	/**
+	 * Get the Email Reports settings (stored values merged over the defaults).
+	 *
+	 * @param WP_REST_Request $request Request object.
+	 * @return WP_REST_Response
+	 * @since 1.6.1
+	 */
+	public function get_email_reports_settings( $request ) {
+		unset( $request ); // Unused parameter.
+
+		return new WP_REST_Response( self::email_reports_payload( Email_Reports::get_settings() ), 200 );
+	}
+
+	/**
+	 * Update the Email Reports settings and (re)schedule the weekly send.
+	 *
+	 * Turning the report on with no deliverable address is refused with a
+	 * 400 rather than quietly stored as off: the client's address check is
+	 * looser than is_email(), and a success response would leave the screen
+	 * showing the report as on while nothing is scheduled.
+	 *
+	 * @param WP_REST_Request $request Request object.
+	 * @return WP_REST_Response
+	 * @since 1.6.1
+	 */
+	public function update_email_reports_settings( $request ) {
+		$params = $request->get_json_params();
+		$params = is_array( $params ) ? $params : [];
+
+		$wants_on  = filter_var( $params['enabled'] ?? false, FILTER_VALIDATE_BOOLEAN );
+		$sanitized = Email_Reports::sanitize( $params );
+
+		if ( $wants_on && ! $sanitized['enabled'] ) {
+			return new WP_REST_Response(
+				[
+					'success' => false,
+					'code'    => 'no_valid_recipient',
+					'message' => __( 'Enter at least one valid email address to turn on email reports.', 'suredonation' ),
+				],
+				400
+			);
+		}
+
+		return new WP_REST_Response( self::email_reports_payload( Email_Reports::save( $params ) ), 200 );
+	}
+
+	/**
+	 * The Email Reports response body: the stored settings plus the schedule
+	 * state, so the screen can show when the next report goes out, or that
+	 * none is queued.
+	 *
+	 * @param array<string, mixed> $settings Stored settings.
+	 * @return array<string, mixed>
+	 * @since 1.6.1
+	 */
+	private static function email_reports_payload( $settings ) {
+		$next_run = Email_Reports::next_run();
+
+		return [
+			'success'        => true,
+			'settings'       => $settings,
+			'next_run'       => $next_run,
+			'next_run_label' => null === $next_run
+				? ''
+				: Helper::get_string_value( wp_date( Helper::get_string_value( get_option( 'date_format' ) ) . ' ' . Helper::get_string_value( get_option( 'time_format' ) ), $next_run ) ),
+		];
+	}
+
+	/**
+	 * Send this week's report immediately to the addresses in the request.
+	 *
+	 * Reads recipients from the request, not the stored settings, so an admin
+	 * can preview before saving. Sends even when the week has no donations.
+	 *
+	 * @param WP_REST_Request $request Request object.
+	 * @return WP_REST_Response
+	 * @since 1.6.1
+	 */
+	public function send_test_email_report( $request ) {
+		$params     = $request->get_json_params();
+		$recipients = Email_Reports::parse_recipients( is_array( $params ) ? ( $params['recipients'] ?? '' ) : '' );
+
+		if ( [] === $recipients ) {
+			return new WP_REST_Response(
+				[
+					'success' => false,
+					'message' => __( 'Enter at least one valid email address.', 'suredonation' ),
+				],
+				400
+			);
+		}
+
+		if ( ! Email_Reports::send_report( $recipients, true ) ) {
+			return new WP_REST_Response(
+				[
+					'success' => false,
+					'message' => __( 'The report could not be sent. Check your site’s email configuration.', 'suredonation' ),
+				],
+				500
+			);
+		}
+
+		return new WP_REST_Response(
+			[
+				'success' => true,
+				'message' => sprintf(
+					/* translators: %s: comma-separated list of recipient email addresses. */
+					__( 'Test report sent to %s.', 'suredonation' ),
+					implode( ', ', $recipients )
+				),
+			],
+			200
+		);
 	}
 
 	/**
@@ -291,6 +643,8 @@ class Settings_API {
 			array_keys( \SureDonation\Inc\Field_Validation::default_validation_messages() )
 		);
 
+		$defaults = \SureDonation\Inc\Field_Validation::default_validation_messages();
+
 		foreach ( $allowed_keys as $key ) {
 			if ( ! is_string( $key ) ) {
 				continue;
@@ -299,9 +653,21 @@ class Settings_API {
 			$value = $request->get_param( $key );
 			// Guard against non-scalar input (array/object) which would make
 			// sanitize_text_field() emit a warning / type error on PHP 8.1+.
-			if ( null !== $value && is_scalar( $value ) ) {
-				$current[ $key ] = sanitize_text_field( (string) $value );
+			if ( null === $value || ! is_scalar( $value ) ) {
+				continue;
 			}
+
+			$clean = sanitize_text_field( (string) $value );
+
+			// The tab posts every message, edited or not. Store only the ones
+			// that differ from the default, so a later change to a default
+			// still reaches sites that have saved this tab.
+			if ( isset( $defaults[ $key ] ) && $defaults[ $key ] === $clean ) {
+				unset( $current[ $key ] );
+				continue;
+			}
+
+			$current[ $key ] = $clean;
 		}
 
 		Helper::update_suredonation_option( \SureDonation\Inc\Field_Validation::VALIDATION_MESSAGES_OPTION_KEY, $current );
@@ -647,7 +1013,11 @@ class Settings_API {
 				'success'  => true,
 				'settings' => [
 					// Off by default: guest donations never auto-create WP user accounts.
-					'create_wp_user' => ! empty( $donor_settings['create_wp_user'] ),
+					'create_wp_user'      => ! empty( $donor_settings['create_wp_user'] ),
+					// Off by default: donor comments publish as soon as the donation
+					// completes, matching GiveWP and Charitable out of the box. Turning
+					// it on holds new comments as `pending` for review instead.
+					'hold_donor_comments' => ! empty( $donor_settings['hold_donor_comments'] ),
 				],
 			],
 			200
@@ -662,15 +1032,23 @@ class Settings_API {
 	 * @since 1.0.0
 	 */
 	public function update_donor_settings( $request ) {
-		$create_wp_user = $request->get_param( 'create_wp_user' );
+		$donor_settings = Helper::get_suredonation_option( self::DONOR_OPTION_KEY, [] );
+		if ( ! is_array( $donor_settings ) ) {
+			$donor_settings = [];
+		}
 
-		if ( null !== $create_wp_user ) {
-			$donor_settings = Helper::get_suredonation_option( self::DONOR_OPTION_KEY, [] );
-			if ( ! is_array( $donor_settings ) ) {
-				$donor_settings = [];
+		// Read each setting via get_param() so the endpoint accepts JSON, body,
+		// or query params (matches the sibling /settings/* update handlers).
+		$changed = false;
+		foreach ( [ 'create_wp_user', 'hold_donor_comments' ] as $key ) {
+			$value = $request->get_param( $key );
+			if ( null !== $value ) {
+				$donor_settings[ $key ] = (bool) $value;
+				$changed                = true;
 			}
+		}
 
-			$donor_settings['create_wp_user'] = (bool) $create_wp_user;
+		if ( $changed ) {
 			Helper::update_suredonation_option( self::DONOR_OPTION_KEY, $donor_settings );
 		}
 

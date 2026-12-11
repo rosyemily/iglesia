@@ -53,7 +53,7 @@ class Options {
 				],
 				'message_description'           => [
 					'type'    => 'rich_text',
-					'default' => __( 'We use cookies to improve your experience and understand how you use our site. You can review your choices at any time.', 'surecookie' ),
+					'default' => __( 'We use cookies to improve your experience. You can change your choice at any time.', 'surecookie' ),
 					'group'   => 'banner',
 				],
 
@@ -68,10 +68,20 @@ class Options {
 					'default' => '',
 					'group'   => 'banner',
 				],
+				'banner_logo_height'            => [
+					'type'    => 'int',
+					'default' => 24,
+					'group'   => 'banner',
+					// Enforced on write by Settings::get_cleaned_value(); the public
+					// dataset repairs an already-stored 0 the same way banner_width does.
+					'min'     => 16,
+					'max'     => 120,
+				],
 				'accept_btn_text'               => [
 					'type'    => 'string',
 					'default' => __( 'Only Essential', 'surecookie' ),
 					'group'   => 'buttons',
+					'max'     => 50,
 				],
 				'accept_all_enabled'            => [
 					'type'    => 'bool',
@@ -83,11 +93,13 @@ class Options {
 					'type'    => 'string',
 					'default' => __( 'Accept All', 'surecookie' ),
 					'group'   => 'buttons',
+					'max'     => 50,
 				],
 				'decline_btn_text'              => [
 					'type'    => 'string',
 					'default' => __( 'Decline', 'surecookie' ),
 					'group'   => 'buttons',
+					'max'     => 50,
 				],
 				'settings_btn_text'             => [
 					'type'    => 'string',
@@ -96,9 +108,16 @@ class Options {
 				],
 
 				'button_order'                  => [
-					'type'    => 'string',
+					// A comma string, validated by Settings::normalize_button_order().
+					'type'    => 'button_order',
 					'default' => 'accept_all,accept,preferences,decline',
 					'group'   => 'buttons',
+				],
+				'policy_links_order'            => [
+					// A comma string, validated by Settings::normalize_policy_links_order().
+					'type'    => 'policy_links_order',
+					'default' => 'cookie_policy,privacy_policy,legal_notice',
+					'group'   => 'banner',
 				],
 				'compliance_law'                => [
 					'type'    => 'array',
@@ -168,11 +187,16 @@ class Options {
 					'type'    => 'int',
 					'default' => 650,
 					'group'   => 'banner',
+					// Enforced on write by Settings::get_cleaned_value(); a stored 0
+					// collapsed the banner to its padding (issue #1176).
+					'min'     => 300,
+					'max'     => 800,
 				],
 				'preferences_btn_text'          => [
 					'type'    => 'string',
 					'default' => __( 'Preferences', 'surecookie' ),
 					'group'   => 'buttons',
+					'max'     => 50,
 				],
 				'preferences_modal_heading'     => [
 					'type'    => 'string',
@@ -208,6 +232,11 @@ class Options {
 					'default' => false,
 					'group'   => 'banner',
 				],
+				'use_site_fonts'                => [
+					'type'    => 'bool',
+					'default' => false,
+					'group'   => 'banner',
+				],
 				'reconsent_button_label'        => [
 					'type'    => 'string',
 					'default' => __( 'Cookie Preferences', 'surecookie' ),
@@ -217,9 +246,49 @@ class Options {
 					'type'    => 'string',
 					'default' => '',
 				],
+				'reconsent_custom_selectors'    => [
+					// A comma string, validated by Settings::normalize_reconsent_custom_selectors().
+					'type'    => 'reconsent_custom_selectors',
+					'default' => '',
+					'group'   => 'buttons',
+				],
 				'cookie_policy_page_id'         => [
 					'type'    => 'int',
 					'default' => 0,
+				],
+				'privacy_policy_page_id'        => [
+					'type'    => 'int',
+					'default' => 0,
+				],
+				'legal_notice_page_id'          => [
+					'type'    => 'int',
+					'default' => 0,
+				],
+				'privacy_jurisdictions'         => [
+					'type'    => 'array',
+					'default' => [],
+				],
+				// Controller identity, surfaced as "Business Details". The whole
+				// set lives under one nested key so the global namespace stays
+				// clean; `Settings::update` replaces it wholesale, so every
+				// writer must read-merge-write via Validator::sanitize_details().
+				'organization_details'          => [
+					'type'    => 'array',
+					'default' => [
+						'legal_entity_name'       => '',
+						// A list, not a multi-line string: Sanitize::array()
+						// runs sanitize_text_field on every leaf, which strips
+						// newlines, and the rich-text opt-out leaves nested
+						// leaves decoded-but-unsanitized on read.
+						'postal_address_lines'    => [],
+						'postal_code'             => '',
+						'country'                 => '',
+						'privacy_contact_email'   => '',
+						'grievance_officer_name'  => '',
+						'grievance_officer_email' => '',
+						'transfer_safeguard_text' => '',
+						'ccpa_sells_or_shares'    => '',
+					],
 				],
 				'custom_css'                    => [
 					'type'    => 'stylesheet',
@@ -328,6 +397,7 @@ class Options {
 				'banner_width',
 				'banner_enabled',
 				'banner_logo',
+				'banner_logo_height',
 				'accept_all_enabled',
 				'accept_btn_text',
 				'accept_all_btn_text',
@@ -345,6 +415,7 @@ class Options {
 				'banner_animation',
 				'banner_overlay_enabled',
 				'reconsent_button_label',
+				'reconsent_custom_selectors',
 				'consent_model',
 			]
 		);
@@ -361,6 +432,24 @@ class Options {
 	public static function get_option_type( $option ) {
 		$settings = self::get_all_configurations();
 		return isset( $settings[ $option ]['type'] ) && Validate::not_empty( $settings[ $option ]['type'] ) ? $settings[ $option ]['type'] : 'string';
+	}
+
+	/**
+	 * Declared value range for an option, as `[ min, max ]`. Either bound is null
+	 * when the schema does not set it. For a string option `max` is its length.
+	 *
+	 * @param string $option Option key.
+	 * @since 1.5.1
+	 * @return array{0: ?int, 1: ?int}
+	 */
+	public static function get_option_range( $option ) {
+		$settings = self::get_all_configurations();
+		$config   = isset( $settings[ $option ] ) && is_array( $settings[ $option ] ) ? $settings[ $option ] : [];
+
+		return [
+			isset( $config['min'] ) ? (int) $config['min'] : null,
+			isset( $config['max'] ) ? (int) $config['max'] : null,
+		];
 	}
 
 	/**

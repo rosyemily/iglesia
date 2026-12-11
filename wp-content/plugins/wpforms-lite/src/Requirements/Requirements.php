@@ -240,8 +240,15 @@ class Requirements {
 			self::ADDON => '1.6.0',
 		],
 		'wpforms-drip/wpforms-drip.php'                                 => [
-			self::EXT     => 'curl',
-			self::LICENSE => self::PLUS_PRO_AND_TOP,
+			// Deprecated: Drip is built into core since 2.0.5, release candidates included, so the
+			// bound sits below the first one; a plain 2.0.5 would let the addon load on them.
+			self::EXT      => 'curl',
+			self::LICENSE  => self::PLUS_PRO_AND_TOP,
+			self::WPFORMS  => [
+				self::VERSION => '2.0.5-RC1',
+				self::COMPARE => '<',
+			],
+			self::PRIORITY => 20,
 		],
 		'wpforms-dropbox/wpforms-dropbox.php'                           => [
 			self::ADDON => '1.1.0',
@@ -302,6 +309,7 @@ class Requirements {
 		'wpforms-offline-forms/wpforms-offline-forms.php'               => [],
 		'wpforms-paypal-commerce/wpforms-paypal-commerce.php'           => [],
 		'wpforms-paypal-standard/wpforms-paypal-standard.php'           => [],
+		'wpforms-paystack/wpforms-paystack.php'                         => [],
 		'wpforms-pdf/wpforms-pdf.php'                                   => [],
 		'wpforms-pipedrive/wpforms-pipedrive.php'                       => [
 			self::LICENSE => self::TOP,
@@ -329,7 +337,7 @@ class Requirements {
 		'wpforms-square/wpforms-square.php'                             => [],
 		'wpforms-stripe/wpforms-stripe.php'                             => [],
 		'wpforms-surveys-polls/wpforms-surveys-polls.php'               => [
-			self::ADDON => '1.20.0',
+			self::ADDON => '1.21.0',
 		],
 		'wpforms-twilio/wpforms-twilio.php'                             => [
 			self::LICENSE => self::PLUS_PRO_AND_TOP,

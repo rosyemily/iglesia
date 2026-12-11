@@ -38,6 +38,12 @@ export const fetchMetaSettings = async () => {
 		const response = await apiFetch( {
 			path: addQueryArgs( dataUrl, queryParams ),
 			method: 'GET',
+			// A host cache or CDN can answer this read with a long lived
+			// `Cache-Control: public` entry, and the browser then serves
+			// that copy until it expires. The panel would open on stale
+			// values, so a save that did land looks like it was lost.
+			// This data is per user and is never worth caching.
+			cache: 'no-store',
 		} );
 		if ( ! response.success ) {
 			throw new Error( response.message );
@@ -212,6 +218,25 @@ export const saveAuthAccessToken = ( accessKey ) => {
 };
 
 /**
+ * Disconnect SureRank AI
+ * @return {Promise<Object>} The response from the API
+ */
+export const disconnectAuth = () => {
+	return apiFetch( {
+		path: `${ API_BASE_URL }/ai/auth`,
+		method: 'DELETE',
+	} );
+};
+
+/**
+ * Get combined SureRank AI usage
+ * @return {Promise<Object>} The usage payload { usage: { percent, features } }
+ */
+export const getAIUsage = () => {
+	return apiFetch( { path: `${ API_BASE_URL }/ai/usage` } );
+};
+
+/**
  * Generate content
  * @param {string} type         - The type of content to generate.
  * @param {string} [postId]     - The optional post ID.
@@ -322,7 +347,7 @@ export const trackSchemaRecommendationEvent = ( eventKey ) =>
  */
 export const saveEmailReportsSettings = ( settings ) => {
 	return apiFetch( {
-		path: `${ API_BASE_URL }/email-reports/settings`,
+		path: `${ API_BASE_URL }/email-reports/report-settings`,
 		method: 'POST',
 		data: settings,
 	} );
@@ -334,7 +359,7 @@ export const saveEmailReportsSettings = ( settings ) => {
  */
 export const getEmailReportsSettings = () => {
 	return apiFetch( {
-		path: `${ API_BASE_URL }/email-reports/settings`,
+		path: `${ API_BASE_URL }/email-reports/report-settings`,
 		method: 'GET',
 	} );
 };

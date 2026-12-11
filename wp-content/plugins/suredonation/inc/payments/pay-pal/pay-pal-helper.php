@@ -8,6 +8,7 @@
 
 namespace SureDonation\Inc\Payments\PayPal;
 
+use SureDonation\Inc\Debug_Log;
 use SureDonation\Inc\Payments\Payment_Helper;
 
 // Exit if accessed directly.
@@ -25,6 +26,69 @@ if ( ! defined( 'ABSPATH' ) ) {
  * @since 1.0.0
  */
 class PayPal_Helper {
+
+	/**
+	 * Direction label for a relayed delivery's HMAC.
+	 *
+	 * Both directions otherwise sign the same message with the same key, so a
+	 * signature made for one would be structurally valid for the other: an
+	 * outbound request of ours would verify as an inbound relay delivery.
+	 *
+	 * Only this direction carries a label, and only this one can: site ->
+	 * middleware shipped unlabelled in 1.4.0 and signs orders/create, so
+	 * changing it would fail authentication for every install that has not
+	 * updated. Labelling one side is sufficient -- what blocks a replay is the
+	 * two directions differing, not both being labelled. The middleware uses the
+	 * same value.
+	 *
+	 * @since 1.6.1
+	 */
+	const SIG_DIRECTION_TO_SITE = 'relay';
+
+	/**
+	 * Maximum length of a single value stored in a donation activity log.
+	 *
+	 * @since 1.5.1
+	 */
+	private const MAX_LOG_VALUE_LENGTH = 200;
+
+	/**
+	 * Currencies PayPal accepts for payments.
+	 *
+	 * The SDK loads with any currency, so an unsupported one only shows up when
+	 * the donor clicks the button and orders/create is refused. Kept in step
+	 * with PayPal's list and with SureForms Pro's.
+	 *
+	 * @see https://developer.paypal.com/reports/reference/supported-currencies
+	 * @since 1.7.5
+	 */
+	public const SUPPORTED_CURRENCIES = [
+		'AUD',
+		'BRL',
+		'CAD',
+		'CNY',
+		'CZK',
+		'DKK',
+		'EUR',
+		'HKD',
+		'HUF',
+		'ILS',
+		'JPY',
+		'MYR',
+		'MXN',
+		'TWD',
+		'NZD',
+		'NOK',
+		'PHP',
+		'PLN',
+		'GBP',
+		'SGD',
+		'SEK',
+		'CHF',
+		'THB',
+		'USD',
+	];
+
 	/**
 	 * Retrieve the middleware base URL for PayPal API communication.
 	 *
@@ -62,13 +126,29 @@ class PayPal_Helper {
 		$settings = self::get_all_paypal_settings();
 
 		return [
-			'connected'       => self::is_paypal_connected( $mode ),
-			'mode'            => $mode,
-			'account_email'   => $settings['paypal_account_email'] ?? '',
-			'account_name'    => $settings['account_name'] ?? '',
-			'merchant_id'     => self::get_paypal_merchant_id( $mode ),
-			'webhook_test_id' => $settings['webhook_test_id'] ?? '',
-			'webhook_live_id' => $settings['webhook_live_id'] ?? '',
+			'connected'        => self::is_paypal_connected( $mode ),
+			'mode'             => $mode,
+			'account_email'    => $settings['paypal_account_email'] ?? '',
+			'account_name'     => $settings['account_name'] ?? '',
+			'merchant_id'      => self::get_paypal_merchant_id( $mode ),
+			'webhook_test_id'  => $settings['webhook_test_id'] ?? '',
+			'webhook_live_id'  => $settings['webhook_live_id'] ?? '',
+			// Under the relay nothing creates a webhook id, so the ids above stay
+			// empty on a perfectly healthy site and a UI keyed on them alone
+			// reports "not connected" forever. This says whether the site is
+			// registered for relayed delivery, which is the equivalent state.
+			'relay_test'       => self::is_relay_registered( 'test' ),
+			'relay_live'       => self::is_relay_registered( 'live' ),
+			// Connected is not the same as able to take money. Both of these
+			// were already known during onboarding and discarded, which is how a
+			// site could show Connected while every capture failed and no
+			// webhook existed.
+			'webhook_error'    => self::get_webhook_error( $mode ),
+			'account_state'    => self::get_account_state( $mode ),
+			'account_blockers' => self::get_account_blockers( $mode ),
+			// So the settings screen can warn while the currency is being
+			// chosen, not after the first donor fails.
+			'currencies'       => self::SUPPORTED_CURRENCIES,
 		];
 	}
 
@@ -98,25 +178,47 @@ class PayPal_Helper {
 	 */
 	public static function get_default_paypal_settings() {
 		return [
-			'paypal_sandbox_connected' => false,
-			'paypal_live_connected'    => false,
-			'paypal_account_email'     => '',
-			'paypal_live_merchant_id'  => '',
-			'paypal_test_merchant_id'  => '',
+			'paypal_sandbox_connected'  => false,
+			'paypal_live_connected'     => false,
+			'paypal_account_email'      => '',
+			'paypal_live_merchant_id'   => '',
+			'paypal_test_merchant_id'   => '',
+			// The PayPal JS SDK loads with the PARTNER client id, which differs
+			// per environment. A single mode-agnostic value let a test-mode
+			// connect overwrite the live one (and vice versa), leaving the
+			// sandbox SDK loaded against a live merchant — PayPal then renders
+			// "Things don't appear to be working at the moment" and no donation
+			// can be approved at all. Keyed per mode like every other credential.
+			'partner_client_id_live'    => '',
+			'partner_client_id_test'    => '',
 			// GIT-33: per-site signing material. Established at
 			// /connect-url/create and required on every subsequent
 			// merchant-scoped middleware call.
-			'paypal_live_tracking_id'  => '',
-			'paypal_test_tracking_id'  => '',
-			'paypal_live_hmac_secret'  => '',
-			'paypal_test_hmac_secret'  => '',
-			'webhook_test_secret'      => '',
-			'webhook_test_url'         => '',
-			'webhook_test_id'          => '',
-			'webhook_live_secret'      => '',
-			'webhook_live_url'         => '',
-			'webhook_live_id'          => '',
-			'account_name'             => '',
+			'paypal_live_tracking_id'   => '',
+			'paypal_test_tracking_id'   => '',
+			'paypal_live_hmac_secret'   => '',
+			'paypal_test_hmac_secret'   => '',
+			// No webhook_*_secret here: PayPal deliveries are verified through the
+			// middleware (or, for a relayed one, against the hmac_secret above), so
+			// nothing ever wrote a value to it. An always-empty field beside the ones
+			// that matter only invited the reading that the signing secret was missing.
+			'webhook_test_url'          => '',
+			'webhook_test_id'           => '',
+			'webhook_live_url'          => '',
+			'webhook_live_id'           => '',
+			// Why the last webhook creation failed, per mode. Creation is
+			// attempted during onboarding and its result was discarded, so a
+			// merchant could connect "successfully" with no webhook and nobody
+			// was told. Cleared as soon as a webhook is created.
+			'webhook_live_error'        => '',
+			'webhook_test_error'        => '',
+			// What PayPal last reported about the merchant's ability to receive
+			// payments, per mode. Fetched during onboarding and thrown away
+			// before, which is why an account PayPal would not let receive
+			// payments could show as Connected and fail every capture.
+			'paypal_live_account_state' => [],
+			'paypal_test_account_state' => [],
+			'account_name'              => '',
 		];
 	}
 
@@ -180,6 +282,67 @@ class PayPal_Helper {
 	}
 
 	/**
+	 * The host a relay registration was made from, if any.
+	 *
+	 * Written by PayPal_Webhook::register_routing() on every successful
+	 * registration, so a non-empty value is the plugin's own record that this
+	 * site is registered for relayed delivery. Used for that rather than the
+	 * webhook id, which the relay never populates.
+	 *
+	 * @param string $mode Payment mode ('test' or 'live').
+	 * @return string Recorded host, or '' when the site has not registered.
+	 * @since 1.6.1
+	 */
+	public static function get_relay_host( $mode ) {
+		$host = get_option( 'suredonation_paypal_relay_host_' . $mode );
+
+		return is_string( $host ) ? $host : '';
+	}
+
+	/**
+	 * A host reduced to what identifies the site: lowercase, no leading www.
+	 *
+	 * @param string $host Host to normalise.
+	 * @return string
+	 * @since 1.6.1
+	 */
+	public static function normalise_host( $host ) {
+		return (string) preg_replace( '/^www\./', '', strtolower( $host ) );
+	}
+
+	/**
+	 * This site's own host, in the form registrations are recorded under.
+	 *
+	 * @return string
+	 * @since 1.6.1
+	 */
+	public static function current_host() {
+		$host = wp_parse_url( home_url(), PHP_URL_HOST );
+
+		return self::normalise_host( is_string( $host ) ? $host : '' );
+	}
+
+	/**
+	 * Whether THIS site is registered for relayed delivery.
+	 *
+	 * Deliberately not "a host is recorded". A binding travels with the
+	 * database, so a restored copy carries the original site's recorded host --
+	 * and for that copy the guard in relay_signature_for() refuses to register,
+	 * meaning it receives nothing. Reporting it as connected because a host
+	 * exists would show "events are being tracked" on the one site where they
+	 * are not, which is the case the guard exists to catch.
+	 *
+	 * @param string $mode Payment mode ('test' or 'live').
+	 * @return bool
+	 * @since 1.6.1
+	 */
+	public static function is_relay_registered( $mode ) {
+		$recorded = self::get_relay_host( $mode );
+
+		return '' !== $recorded && self::normalise_host( $recorded ) === self::current_host();
+	}
+
+	/**
 	 * Get the stored per-site HMAC secret for the specified mode (GIT-33).
 	 *
 	 * @param string|null $mode The payment mode ('test' or 'live').
@@ -216,6 +379,109 @@ class PayPal_Helper {
 	}
 
 	/**
+	 * Get the reason the last webhook creation failed, for the given mode.
+	 *
+	 * @param string|null $mode The payment mode ('test' or 'live'). Null = current mode.
+	 * @since 1.5.1
+	 * @return string Failure reason, or an empty string when there is none.
+	 */
+	public static function get_webhook_error( $mode = null ) {
+		if ( null === $mode ) {
+			$mode = Payment_Helper::get_payment_mode();
+		}
+
+		$settings = self::get_all_paypal_settings();
+		$key      = 'live' === $mode ? 'webhook_live_error' : 'webhook_test_error';
+
+		return isset( $settings[ $key ] ) && is_string( $settings[ $key ] ) ? $settings[ $key ] : '';
+	}
+
+	/**
+	 * Record the outcome of a webhook creation attempt for the given mode.
+	 *
+	 * @param string $mode   The payment mode ('test' or 'live').
+	 * @param string $reason Failure reason. An empty string clears a recorded failure.
+	 * @since 1.5.1
+	 * @return void
+	 */
+	public static function set_webhook_error( $mode, $reason = '' ) {
+		$settings = self::get_all_paypal_settings();
+		$key      = 'live' === $mode ? 'webhook_live_error' : 'webhook_test_error';
+
+		if ( ( $settings[ $key ] ?? '' ) === $reason ) {
+			return;
+		}
+
+		$settings[ $key ] = '' === $reason ? '' : self::clean_log_value( $reason );
+
+		self::update_all_paypal_settings( $settings );
+	}
+
+	/**
+	 * Get what PayPal last reported about the merchant account, for the given mode.
+	 *
+	 * @param string|null $mode The payment mode ('test' or 'live'). Null = current mode.
+	 * @since 1.5.1
+	 * @return array<string, mixed> Stored account state, empty when none was captured.
+	 */
+	public static function get_account_state( $mode = null ) {
+		if ( null === $mode ) {
+			$mode = Payment_Helper::get_payment_mode();
+		}
+
+		$settings = self::get_all_paypal_settings();
+		$key      = 'live' === $mode ? 'paypal_live_account_state' : 'paypal_test_account_state';
+
+		return isset( $settings[ $key ] ) && is_array( $settings[ $key ] ) ? $settings[ $key ] : [];
+	}
+
+	/**
+	 * Reasons PayPal may refuse to capture donations for the connected account.
+	 *
+	 * Read from the stored snapshot rather than computed when it is captured, so
+	 * the rule below can be corrected without every merchant reconnecting.
+	 *
+	 * Deliberately narrow. The healthy live merchant on the site that reported
+	 * this (ticket 1521527) has CARD_PROCESSING_VIRTUAL_TERMINAL denied and
+	 * takes donations perfectly well, so gating on "every capability active"
+	 * would report working accounts as broken. Only the capability the donation
+	 * flow actually uses is considered, and a capability PayPal did not mention
+	 * is unknown rather than denied.
+	 *
+	 * @param string|null $mode The payment mode ('test' or 'live'). Null = current mode.
+	 * @since 1.5.1
+	 * @return array<int, string> Reason codes; empty when nothing is known to be wrong.
+	 */
+	public static function get_account_blockers( $mode = null ) {
+		$state = self::get_account_state( $mode );
+
+		// Nothing captured: connections made before this was recorded say
+		// nothing about the account either way, and guessing would be worse than
+		// staying quiet. Reconnecting captures it.
+		if ( empty( $state ) ) {
+			return [];
+		}
+
+		$blockers = [];
+
+		if ( isset( $state['payments_receivable'] ) && true !== $state['payments_receivable'] ) {
+			$blockers[] = 'payments_not_receivable';
+		}
+
+		if ( isset( $state['primary_email_confirmed'] ) && true !== $state['primary_email_confirmed'] ) {
+			$blockers[] = 'email_not_confirmed';
+		}
+
+		$capabilities = isset( $state['capabilities'] ) && is_array( $state['capabilities'] ) ? $state['capabilities'] : [];
+
+		if ( isset( $capabilities['PAYPAL_CHECKOUT'] ) && 'ACTIVE' !== $capabilities['PAYPAL_CHECKOUT'] ) {
+			$blockers[] = 'checkout_capability_inactive';
+		}
+
+		return $blockers;
+	}
+
+	/**
 	 * Get the middleware environment string for the current payment mode.
 	 *
 	 * @param string|null $mode The payment mode ('test' or 'live').
@@ -231,7 +497,7 @@ class PayPal_Helper {
 	}
 
 	/**
-	 * Format amount for PayPal API (handles zero-decimal currencies).
+	 * Format an amount for PayPal, respecting zero-decimal currencies.
 	 *
 	 * @param float  $amount   Amount in major units.
 	 * @param string $currency Currency code.
@@ -249,19 +515,296 @@ class PayPal_Helper {
 	}
 
 	/**
+	 * Whether PayPal accepts payments in a currency.
+	 *
+	 * @param string $currency Currency code, in any case.
+	 * @since 1.7.5
+	 * @return bool True when the currency is on PayPal's list.
+	 */
+	public static function is_currency_supported( $currency ) {
+		return in_array( strtoupper( trim( $currency ) ), self::SUPPORTED_CURRENCIES, true );
+	}
+
+	/**
+	 * The donor-facing message for a PayPal issue code.
+	 *
+	 * Same shape as SureForms Pro's PayPal_Helper::get_error_messages(): only
+	 * the codes that tell a donor something are mapped, and anything else gets
+	 * the caller's default. Unlike SureForms, callers pass a generic default
+	 * rather than PayPal's own text, which names internal errors.
+	 *
+	 * @param string $error_code PayPal issue code, e.g. CURRENCY_NOT_SUPPORTED.
+	 * @param string $default_message Message for a code that is not mapped.
+	 * @since 1.7.5
+	 * @return string Donor-facing message.
+	 */
+	public static function get_error_messages( $error_code, $default_message ) {
+		return self::get_donor_error_messages()[ $error_code ] ?? $default_message;
+	}
+
+	/**
+	 * The PayPal codes a donor is given wording for, and that wording.
+	 *
+	 * @since 1.7.5
+	 * @return array<string, string> Donor message keyed by PayPal issue code.
+	 */
+	private static function get_donor_error_messages() {
+		return [
+			'CURRENCY_NOT_SUPPORTED'              => __( 'This currency code is not supported. Please contact the site administrator for assistance.', 'suredonation' ),
+			'CURRENCY_NOT_SUPPORTED_FOR_RECEIVER' => __( 'This currency code is not supported for the receiver. Please contact the site administrator for assistance.', 'suredonation' ),
+		];
+	}
+
+	/**
+	 * The PayPal code carried by a failed middleware request.
+	 *
+	 * The first per-issue code, as SureForms Pro reads it, and PayPal's error
+	 * name when there is no issue: some refusals (PERMISSION_DENIED and the
+	 * like) carry only a name, and that is the reason worth recording. Reduced
+	 * to a code's alphabet, since it comes from a remote response.
+	 *
+	 * @param \WP_Error $error Error returned by middleware_request().
+	 * @since 1.7.5
+	 * @return string Code, or an empty string when PayPal gave none.
+	 */
+	public static function get_error_issue_code( \WP_Error $error ) {
+		$data = $error->get_error_data();
+
+		// A transport failure from wp_remote_post() carries no gateway payload.
+		if ( ! is_array( $data ) || ! isset( $data['detail'] ) ) {
+			return '';
+		}
+
+		$found = self::collect_error_codes( $data['detail'] );
+
+		// Cleaned before falling back, so an issue that cleans to nothing still
+		// gives way to the name.
+		$issue = self::clean_error_code( $found['issues'][0] ?? '' );
+
+		return '' !== $issue ? $issue : self::clean_error_code( $found['name'][0] ?? '' );
+	}
+
+	/**
+	 * The response for a donor whose PayPal request failed, logging the reason.
+	 *
+	 * Built once for every PayPal endpoint a donor reaches (free's one-time
+	 * order, Pro's subscriptions), so their responses cannot drift apart.
+	 *
+	 * The donor gets a message, plus the code only when it is one they are
+	 * given wording for. These endpoints answer anyone holding the form's
+	 * public nonce, so a code such as PAYEE_ACCOUNT_RESTRICTED would tell a
+	 * stranger about the merchant's PayPal account. The full code is recorded
+	 * on the server instead, as an uncounted 'message' entry. On free's
+	 * one-time order the browser reports the failure itself as a counted one,
+	 * so counting it here too would double the dashboard figure. Pro's
+	 * subscription script reports nothing, so a subscription refusal is not
+	 * counted at all; that gap predates this helper.
+	 *
+	 * The write is throttled to one line per source, mode and code an hour, as
+	 * the webhook listener's is. Anyone can trigger it, and the log stops at
+	 * MAX_FILE_SIZE rather than evicting, so unthrottled it could fill the file
+	 * and crowd out the entries that say money moved.
+	 *
+	 * @param \WP_Error            $error           Error returned by middleware_request().
+	 * @param string               $default_message Message when PayPal's code is not mapped.
+	 * @param array<string, mixed> $log_context     Debug_Log fields for the server entry
+	 *                                              (source, message, mode, form_id,
+	 *                                              campaign_id, currency…). Nothing is
+	 *                                              logged when empty.
+	 * @since 1.7.5
+	 * @return array{message: string, code?: string} Response data for wp_send_json_error().
+	 */
+	public static function donor_error_payload( \WP_Error $error, $default_message, array $log_context = [] ) {
+		$issue_code = self::get_error_issue_code( $error );
+		$payload    = [ 'message' => self::get_error_messages( $issue_code, $default_message ) ];
+
+		if ( isset( self::get_donor_error_messages()[ $issue_code ] ) ) {
+			$payload['code'] = $issue_code;
+		}
+
+		if ( empty( $log_context ) ) {
+			return $payload;
+		}
+
+		// Our own error code stands in when PayPal sent none (a transport
+		// failure, a middleware refusal).
+		$log_code = '' !== $issue_code ? $issue_code : self::clean_error_code( $error->get_error_code() );
+		$source   = is_string( $log_context['source'] ?? null ) ? $log_context['source'] : '';
+		$mode     = is_string( $log_context['mode'] ?? null ) ? $log_context['mode'] : '';
+
+		if ( Debug_Log::throttle( 'paypal:' . $source . ':' . $mode . ':' . $log_code ) ) {
+			Debug_Log::append(
+				array_merge(
+					[ 'message' => 'PayPal refused the request' ],
+					$log_context,
+					[
+						'type'    => 'message',
+						'gateway' => 'paypal',
+						'code'    => $log_code,
+					]
+				)
+			);
+		}
+
+		return $payload;
+	}
+
+	/**
+	 * Reduce a value to the characters an error code is made of.
+	 *
+	 * @param mixed $code Raw code.
+	 * @since 1.7.5
+	 * @return string Code of at most 64 characters from [A-Za-z0-9_.-].
+	 */
+	public static function clean_error_code( $code ) {
+		$code = is_string( $code ) || is_int( $code ) ? (string) $code : '';
+
+		return substr( (string) preg_replace( '/[^A-Za-z0-9_.\-]/', '', $code ), 0, 64 );
+	}
+
+	/**
 	 * Get the partner client ID for the PayPal JS SDK.
 	 *
 	 * With THIRD_PARTY integration, the SDK loads using the partner's client_id
 	 * (not the merchant's) along with a merchant-id parameter.
 	 * Stored in settings during onboarding (received from middleware).
 	 *
+	 * The partner client id is environment-specific: sandbox and production are
+	 * separate PayPal applications. It must therefore be read for the mode being
+	 * rendered, or the SDK is loaded against the wrong environment.
+	 *
+	 * @param string|null $mode The payment mode ('test' or 'live'). Null = current mode.
 	 * @since 1.0.0
+	 * @since 1.5.1 Resolved per mode.
 	 * @return string The partner client ID.
 	 */
-	public static function get_partner_client_id() {
-		$settings = self::get_all_paypal_settings();
+	public static function get_partner_client_id( $mode = null ) {
+		if ( null === $mode ) {
+			$mode = Payment_Helper::get_payment_mode();
+		}
 
+		$settings = self::get_all_paypal_settings();
+		$key      = 'live' === $mode ? 'partner_client_id_live' : 'partner_client_id_test';
+
+		if ( isset( $settings[ $key ] ) && is_string( $settings[ $key ] ) && '' !== $settings[ $key ] ) {
+			return $settings[ $key ];
+		}
+
+		// Sites onboarded before the split stored one mode-agnostic value whose
+		// environment cannot be recovered after the fact. Fall back to it rather
+		// than return nothing: an empty client id makes get_sdk_url()
+		// return nothing, which would remove the donate button from every form on upgrade.
+		// Reconnecting either mode writes the keyed value and retires this
+		// fallback for that mode.
 		return isset( $settings['partner_client_id'] ) && is_string( $settings['partner_client_id'] ) ? $settings['partner_client_id'] : '';
+	}
+
+	/**
+	 * Build the PayPal JS SDK URL for a donation form.
+	 *
+	 * The URL carries the partner client id, the merchant of the given mode and
+	 * the site currency, so it is mode-specific by construction. It is served
+	 * to the form at runtime (Payment_Helper::get_frontend_gateway_config())
+	 * rather than enqueued at render time, where a page cache kept the previous
+	 * mode's merchant alive after a test/live switch.
+	 *
+	 * @param int         $form_id Donation form post ID, for per-form SDK arguments.
+	 * @param string|null $mode    Payment mode; defaults to the current mode.
+	 * @param string      $variant Which SDK build to produce: 'capture' pins the
+	 *                             one-time intent, 'subscription' asks filters for
+	 *                             the recurring one, 'default' keeps the historical
+	 *                             single-URL behaviour.
+	 * @return string SDK URL, or '' when PayPal is not usable in that mode.
+	 * @since 1.5.1
+	 */
+	public static function get_sdk_url( $form_id, $mode = null, $variant = 'default' ) {
+		if ( null === $mode ) {
+			$mode = Payment_Helper::get_payment_mode();
+		}
+
+		if ( ! self::is_paypal_connected( $mode ) ) {
+			return '';
+		}
+
+		$partner_client_id = self::get_partner_client_id( $mode );
+		$merchant_id       = self::get_paypal_merchant_id( $mode );
+
+		if ( empty( $partner_client_id ) || empty( $merchant_id ) ) {
+			return '';
+		}
+
+		// THIRD_PARTY: the partner's client-id with the connected seller's merchant-id.
+		$sdk_args = [
+			'client-id'   => $partner_client_id,
+			'merchant-id' => $merchant_id,
+			'currency'    => Payment_Helper::get_currency(),
+			'components'  => 'buttons',
+			'intent'      => 'capture',
+		];
+
+		/**
+		 * Filter PayPal SDK arguments.
+		 *
+		 * Pro adds vault=true and intent=subscription for subscription forms.
+		 *
+		 * `$variant` says which of the two SDK builds is being requested — see
+		 * get_sdk_urls(). A filter that ignores it (an older Pro) still gets the
+		 * historical single-variant behaviour, and get_sdk_urls() re-pins the
+		 * capture variant afterwards so it cannot be turned into a subscription
+		 * SDK by accident.
+		 *
+		 * @param array<string, string> $sdk_args SDK URL parameters.
+		 * @param int                   $form_id  The donation form post ID.
+		 * @param string                $variant  'default', 'capture' or 'subscription'.
+		 * @since 1.0.0
+		 */
+		$sdk_args = apply_filters( 'suredonation_paypal_sdk_args', $sdk_args, absint( $form_id ), $variant );
+
+		// A capture SDK must stay a capture SDK. PayPal bakes the intent into
+		// the script at load time, so a filter that flipped it here would hand
+		// the one-time flow a subscription SDK and break createOrder().
+		if ( 'capture' === $variant ) {
+			$sdk_args['intent'] = 'capture';
+			unset( $sdk_args['vault'] );
+		}
+
+		// esc_url_raw() is what the enqueue path applied on output; the URL is
+		// now served as data and injected client-side, so apply it here.
+		return esc_url_raw( add_query_arg( $sdk_args, 'https://www.paypal.com/sdk/js' ) );
+	}
+
+	/**
+	 * Both SDK URLs a form can need, keyed by the payment type they serve.
+	 *
+	 * PayPal carries the intent inside the SDK script and cannot be reloaded
+	 * with a different one mid-page (its internal state persists), so a form
+	 * where the donor chooses between one-time and recurring needs both builds
+	 * present at once. They are told apart on the page by `data-namespace`, and
+	 * the frontend picks whichever matches the active payment type.
+	 *
+	 * `subscription` is an empty string unless something actually asked for a
+	 * subscription SDK — with no Pro, or on a form that offers only one-time,
+	 * the filter leaves the intent alone and there is no second build to load.
+	 *
+	 * @param  int         $form_id The donation form post ID.
+	 * @param  string|null $mode    Payment mode, or null for the current one.
+	 * @return array{capture: string, subscription: string}
+	 * @since  1.6.0
+	 */
+	public static function get_sdk_urls( $form_id, $mode = null ) {
+		$capture      = self::get_sdk_url( $form_id, $mode, 'capture' );
+		$subscription = self::get_sdk_url( $form_id, $mode, 'subscription' );
+
+		// Identical URLs mean nothing opted the form into a subscription SDK,
+		// so there is only one build to load.
+		if ( $subscription === $capture ) {
+			$subscription = '';
+		}
+
+		return [
+			'capture'      => $capture,
+			'subscription' => $subscription,
+		];
 	}
 
 	/**
@@ -330,8 +873,15 @@ class PayPal_Helper {
 				);
 			}
 
-			$timestamp     = (string) time();
-			$nonce         = bin2hex( random_bytes( 16 ) );
+			$timestamp = (string) time();
+			$nonce     = bin2hex( random_bytes( 16 ) );
+			// Deliberately unlabelled. This direction shipped in 1.4.0 and signs
+			// orders/create, so prefixing it would fail authentication for every
+			// install that has not updated -- a payment outage, and one we
+			// cannot time, since site owners update when they choose.
+			//
+			// Labelling only the relay direction is enough: the protection comes
+			// from the two differing, not from both carrying a label.
 			$signing_input = $timestamp . '.' . $nonce . '.' . hash( 'sha256', $body_json );
 			$signature     = hash_hmac( 'sha256', $signing_input, $hmac_secret );
 
@@ -392,7 +942,11 @@ class PayPal_Helper {
 			return new \WP_Error(
 				is_string( $decoded['error'] ?? null ) ? $decoded['error'] : 'middleware_error',
 				$message,
-				[ 'detail' => $decoded['data'] ?? null ]
+				[
+					'detail' => $decoded['data'] ?? null,
+					// The codes the message above no longer carries.
+					'codes'  => isset( $decoded['data'] ) ? self::extract_error_codes( $decoded['data'] ) : '',
+				]
 			);
 		}
 
@@ -419,12 +973,15 @@ class PayPal_Helper {
 			return '';
 		}
 
+		// Human sentences only. PayPal's own machine codes (NOT_AUTHORIZED,
+		// PAYEE_ACCOUNT_NOT_VERIFIED, WEBHOOK_NUMBER_LIMIT_EXCEEDED…) used to be
+		// spliced into this text, which made every message read like a stack
+		// trace to the one person who has to act on it. They are still recorded,
+		// as their own field — see extract_error_codes().
 		$parts = [];
 
-		foreach ( [ 'name', 'message' ] as $field ) {
-			if ( isset( $data[ $field ] ) && is_string( $data[ $field ] ) && '' !== $data[ $field ] ) {
-				$parts[] = $data[ $field ];
-			}
+		if ( isset( $data['message'] ) && is_string( $data['message'] ) && '' !== $data['message'] ) {
+			$parts[] = $data['message'];
 		}
 
 		if ( isset( $data['details'] ) && is_array( $data['details'] ) ) {
@@ -432,19 +989,137 @@ class PayPal_Helper {
 				if ( ! is_array( $issue ) ) {
 					continue;
 				}
-				$text = '';
-				if ( isset( $issue['issue'] ) && is_string( $issue['issue'] ) ) {
-					$text = $issue['issue'];
+
+				if ( isset( $issue['description'] ) && is_string( $issue['description'] ) && '' !== $issue['description'] ) {
+					$parts[] = $issue['description'];
+					continue;
 				}
-				if ( isset( $issue['description'] ) && is_string( $issue['description'] ) ) {
-					$text = '' !== $text ? $text . ': ' . $issue['description'] : $issue['description'];
-				}
-				if ( '' !== $text ) {
-					$parts[] = $text;
+
+				// No description: a readable rendering of the code is still
+				// better than dropping the only thing PayPal said.
+				if ( isset( $issue['issue'] ) && is_string( $issue['issue'] ) && '' !== $issue['issue'] ) {
+					$parts[] = self::humanize_gateway_code( $issue['issue'] );
 				}
 			}
 		}
 
-		return implode( ' — ', array_unique( $parts ) );
+		// Some PayPal errors carry a name and nothing else at all.
+		if ( empty( $parts ) && isset( $data['name'] ) && is_string( $data['name'] ) && '' !== $data['name'] ) {
+			$parts[] = self::humanize_gateway_code( $data['name'] );
+		}
+
+		// Joined as sentences rather than dash-separated: this text is read by a
+		// merchant in a notice, and PayPal does not reliably end its own strings
+		// with punctuation.
+		$sentences = [];
+		foreach ( array_unique( $parts ) as $part ) {
+			$part = trim( $part );
+
+			if ( '' === $part ) {
+				continue;
+			}
+
+			$sentences[] = preg_match( '/[.!?]$/', $part ) ? $part : $part . '.';
+		}
+
+		return implode( ' ', $sentences );
+	}
+
+	/**
+	 * Collect the machine codes out of a gateway error payload.
+	 *
+	 * Kept apart from the readable message so a support conversation can still
+	 * quote the exact code — PayPal's own documentation is indexed by it — while
+	 * the message a merchant reads stays in plain language.
+	 *
+	 * @param mixed $data Error payload forwarded by the middleware.
+	 * @return string Comma-separated codes, or an empty string when there are none.
+	 * @since 1.5.1
+	 */
+	private static function extract_error_codes( $data ) {
+		$found = self::collect_error_codes( $data );
+
+		return implode( ', ', array_unique( array_merge( $found['name'], $found['issues'] ) ) );
+	}
+
+	/**
+	 * Read the error name and the per-issue codes out of a gateway error payload.
+	 *
+	 * Returned apart so each caller can order them: the activity log leads with
+	 * the name, the donor-facing lookup with the more specific issue codes.
+	 *
+	 * @param mixed $data Error payload forwarded by the middleware.
+	 * @return array{name: string[], issues: string[]} The error name (zero or one) and the issue codes.
+	 * @since 1.7.5
+	 */
+	private static function collect_error_codes( $data ) {
+		$found = [
+			'name'   => [],
+			'issues' => [],
+		];
+
+		if ( ! is_array( $data ) ) {
+			return $found;
+		}
+
+		if ( isset( $data['name'] ) && is_string( $data['name'] ) && '' !== $data['name'] ) {
+			$found['name'][] = $data['name'];
+		}
+
+		if ( isset( $data['details'] ) && is_array( $data['details'] ) ) {
+			foreach ( $data['details'] as $issue ) {
+				if ( is_array( $issue ) && isset( $issue['issue'] ) && is_string( $issue['issue'] ) && '' !== $issue['issue'] ) {
+					$found['issues'][] = $issue['issue'];
+				}
+			}
+		}
+
+		return $found;
+	}
+
+	/**
+	 * Render a gateway's SHOUTING_SNAKE_CASE code as a readable phrase.
+	 *
+	 * Used only where the gateway gave a code and no sentence, so that the
+	 * fallback still reads like something written for a person.
+	 *
+	 * @param string $code Gateway code.
+	 * @return string Readable phrase.
+	 * @since 1.5.1
+	 */
+	private static function humanize_gateway_code( $code ) {
+		$words = strtolower( str_replace( [ '_', '-' ], ' ', $code ) );
+
+		return ucfirst( trim( $words ) );
+	}
+
+	/**
+	 * Sanitise and cap a value before it is stored in a donation activity log.
+	 *
+	 * The values worth recording when a payment fails are neither escaped nor
+	 * size-limited at source: middleware_request() appends the gateway's own
+	 * error text to its message, and the error payload it carries alongside is
+	 * an arbitrarily large decoded response. The admin renders each log value as
+	 * text, so a nested payload would otherwise show up as "[object Object]".
+	 *
+	 * @param mixed $value Raw value. Arrays and objects are JSON encoded.
+	 * @return string Value safe to store.
+	 * @since 1.5.1
+	 */
+	public static function clean_log_value( $value ) {
+		if ( null === $value || is_bool( $value ) ) {
+			return '';
+		}
+
+		if ( ! is_string( $value ) ) {
+			$encoded = wp_json_encode( $value );
+			$value   = is_string( $encoded ) ? $encoded : '';
+		}
+
+		if ( '' === $value ) {
+			return '';
+		}
+
+		return mb_substr( sanitize_text_field( $value ), 0, self::MAX_LOG_VALUE_LENGTH );
 	}
 }

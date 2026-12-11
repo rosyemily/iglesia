@@ -9,6 +9,7 @@
 namespace SureDonation\Inc\Payments\PayPal;
 
 use SureDonation\Inc\Database\Tables\Donations;
+use SureDonation\Inc\Debug_Log;
 use SureDonation\Inc\Database\Tables\Donors;
 use SureDonation\Inc\Emails\Email_Handler;
 use SureDonation\Inc\Field_Validation;
@@ -42,6 +43,9 @@ class PayPal_Frontend {
 
 		add_action( 'wp_ajax_suredonation_verify_paypal_order', [ $this, 'verify_paypal_order' ] );
 		add_action( 'wp_ajax_nopriv_suredonation_verify_paypal_order', [ $this, 'verify_paypal_order' ] );
+
+		add_action( 'wp_ajax_suredonation_abandon_paypal_order', [ $this, 'abandon_paypal_order' ] );
+		add_action( 'wp_ajax_nopriv_suredonation_abandon_paypal_order', [ $this, 'abandon_paypal_order' ] );
 	}
 
 	/**
@@ -59,8 +63,32 @@ class PayPal_Frontend {
 		check_ajax_referer( 'suredonation_donation_form', 'nonce' );
 
 		// Reject bot submissions caught by the honeypot before processing.
+		//
+		// 'blocked' because the trap firing is this site working, exactly as on
+		// the Stripe path. The browser reports a failed order either way and
+		// cannot tell a caught bot from a gateway that is down, so without this
+		// every spam submission put "We noticed a donation failure" on the
+		// dashboard with a Contact Support link beside it.
 		if ( Helper::is_honeypot_spam() ) {
-			wp_send_json_error( [ 'message' => __( 'Your submission was flagged as spam. Please try again.', 'suredonation' ) ] );
+			wp_send_json_error(
+				[
+					'message' => __( 'Your submission was flagged as spam. Please try again.', 'suredonation' ),
+					'blocked' => true,
+				]
+			);
+		}
+
+		// A page cache can serve a form rendered in the other payment mode. Its
+		// gateway keys would not match anything created here, so stop before any
+		// of that work happens and tell the donor what to do.
+		$mode_check = Payment_Helper::verify_submitted_payment_mode();
+		if ( is_wp_error( $mode_check ) ) {
+			wp_send_json_error(
+				[
+					'message' => esc_html( $mode_check->get_error_message() ),
+					'code'    => $mode_check->get_error_code(),
+				]
+			);
 		}
 
 		$data = $this->extract_and_validate_form_data();
@@ -71,6 +99,8 @@ class PayPal_Frontend {
 				[
 					'message'     => esc_html( $data->get_error_message() ),
 					'fieldErrors' => is_array( $error_data ) && isset( $error_data['fieldErrors'] ) ? $error_data['fieldErrors'] : [],
+					'blocked'     => self::is_donor_side_rejection( Helper::get_string_value( $data->get_error_code() ) )
+						|| ( is_array( $error_data ) && ! empty( $error_data['donor_side'] ) ),
 				]
 			);
 		}
@@ -85,7 +115,7 @@ class PayPal_Frontend {
 		/**
 		 * Extract validated form data.
 		 *
-		 * @phpstan-var array{currency: string, amount: float, base_amount: float, fees_covered: float, donor_email: string, donor_name: string, donor_phone: string, is_anonymous: bool, campaign_id: int, form_id: int, campaign_title: string} $data
+		 * @phpstan-var array{currency: string, amount: float, base_amount: float, fees_covered: float, donor_email: string, donor_name: string, donor_phone: string, donor_comment: string, is_anonymous: bool, campaign_id: int, form_id: int, campaign_title: string} $data
 		 */
 		$currency       = $data['currency'];
 		$amount         = $data['amount'];
@@ -94,6 +124,7 @@ class PayPal_Frontend {
 		$donor_email    = $data['donor_email'];
 		$donor_name     = $data['donor_name'];
 		$donor_phone    = $data['donor_phone'];
+		$donor_comment  = $data['donor_comment'];
 		$is_anonymous   = $data['is_anonymous'];
 		$campaign_id    = $data['campaign_id'];
 		$form_id        = $data['form_id'];
@@ -146,15 +177,40 @@ class PayPal_Frontend {
 			// endpoint answers an unauthenticated donor mid-checkout, and PayPal's
 			// internal error names and per-field issue strings do not belong in
 			// that UI. Every other middleware_request() caller is admin-scoped.
+			//
+			// As in SureForms Pro, PayPal's code picks the message: a code we
+			// have donor wording for gets it, anything else the generic one.
+			// PayPal's code is recorded here on the server, so a report says why
+			// the order was refused; see donor_error_payload() for what the
+			// donor's browser is and is not given.
+			//
+			// An unsupported currency never gets this far: PayPal_Settings
+			// answers suredonation_gateway_supports_currency, so
+			// validate_submission() refuses it before any PayPal call.
 			wp_send_json_error(
-				[ 'message' => __( 'We could not start your payment. Please try again.', 'suredonation' ) ]
+				PayPal_Helper::donor_error_payload(
+					$result,
+					__( 'We could not start your payment. Please try again.', 'suredonation' ),
+					[
+						'source'         => 'paypal:create_order',
+						'message'        => 'PayPal refused to create the order',
+						'mode'           => $mode,
+						'form_id'        => $form_id,
+						'campaign_id'    => $campaign_id,
+						'campaign_title' => $campaign_title,
+						'currency'       => $currency,
+					]
+				)
 			);
 		}
 
 		if ( empty( $result['id'] ) ) {
-			$raw_message   = $result['message'] ?? null;
-			$error_message = is_string( $raw_message ) ? $raw_message : __( 'Failed to create PayPal order.', 'suredonation' );
-			wp_send_json_error( [ 'message' => esc_html( $error_message ) ] );
+			// Same reasoning as the WP_Error branch above. A 200 carrying no order
+			// id is still answering an unauthenticated donor, so the gateway's own
+			// wording stays out of it here too.
+			wp_send_json_error(
+				[ 'message' => __( 'We could not start your payment. Please try again.', 'suredonation' ) ]
+			);
 		}
 
 		$order_id = is_string( $result['id'] ) ? $result['id'] : '';
@@ -169,24 +225,26 @@ class PayPal_Frontend {
 		$request_meta = Helper::get_request_meta();
 		$donation_id  = Donations::add(
 			[
-				'campaign_id'    => $campaign_id,
-				'donor_id'       => $donor_id ? $donor_id : 0,
-				'amount'         => number_format( $base_amount, 2, '.', '' ),
-				'fees_covered'   => number_format( $fees_covered, 2, '.', '' ),
-				'currency'       => $currency,
-				'gateway'        => 'paypal',
-				'payment_status' => 'pending',
-				'payment_mode'   => $mode,
-				'donor_name'     => $donor_name,
-				'donor_email'    => $donor_email,
-				'donor_phone'    => $donor_phone,
-				'is_anonymous'   => $is_anonymous ? 1 : 0,
-				'donation_type'  => 'one-time',
-				'transaction_id' => $order_id,
-				'form_id'        => $form_id,
-				'ip_address'     => Helper::get_client_ip(),
-				'user_agent'     => $request_meta['user_agent'],
-				'referer_url'    => $request_meta['referer_url'],
+				'campaign_id'          => $campaign_id,
+				'donor_id'             => $donor_id ? $donor_id : 0,
+				'amount'               => number_format( $base_amount, 2, '.', '' ),
+				'fees_covered'         => number_format( $fees_covered, 2, '.', '' ),
+				'currency'             => $currency,
+				'gateway'              => 'paypal',
+				'payment_status'       => 'pending',
+				'payment_mode'         => $mode,
+				'donor_name'           => $donor_name,
+				'donor_email'          => $donor_email,
+				'donor_phone'          => $donor_phone,
+				'is_anonymous'         => $is_anonymous ? 1 : 0,
+				'donation_type'        => 'one-time',
+				'donor_comment'        => $donor_comment,
+				'donor_comment_status' => Donations::initial_comment_status( $donor_comment ),
+				'transaction_id'       => $order_id,
+				'form_id'              => $form_id,
+				'ip_address'           => Helper::get_client_ip(),
+				'user_agent'           => $request_meta['user_agent'],
+				'referer_url'          => $request_meta['referer_url'],
 			]
 		);
 
@@ -208,22 +266,11 @@ class PayPal_Frontend {
 			]
 		);
 
-		// Send processing email.
-		Email_Handler::send_donation_processing(
-			$donation_id,
-			$campaign_id,
-			[
-				'id'            => $donation_id,
-				'donor_name'    => $donor_name,
-				'donor_email'   => $donor_email,
-				'amount'        => $amount,
-				'fees_covered'  => $fees_covered,
-				'currency'      => $currency,
-				'donation_type' => 'one-time',
-				'gateway'       => 'paypal',
-			],
-			$form_id
-		);
+		// No email here. This runs when the donor clicks the PayPal button, before
+		// they have approved anything, so every abandoned checkout was told its
+		// donation was processing. The confirmation is sent from
+		// verify_paypal_order() once the capture completes, which for a one-time
+		// PayPal donation is the only point at which anything has happened.
 
 		wp_send_json_success(
 			[
@@ -248,21 +295,45 @@ class PayPal_Frontend {
 		// phpcs:enable WordPress.Security.NonceVerification.Missing
 
 		if ( empty( $order_id ) || empty( $donation_id ) ) {
+			$this->log_capture_failure(
+				$donation_id,
+				'missing_parameters',
+				$order_id,
+				[ 'reason' => __( 'Capture request arrived without an order id or donation id.', 'suredonation' ) ]
+			);
 			wp_send_json_error( [ 'message' => __( 'Missing required parameters.', 'suredonation' ) ] );
 		}
 
 		// Verify donation exists and matches the order.
 		$donation = Donations::get( $donation_id );
 		if ( ! $donation ) {
+			// Deliberately unlogged: add_log() writes to the donation row, and
+			// there is no row here. Every other failure branch below records.
 			wp_send_json_error( [ 'message' => __( 'Donation not found.', 'suredonation' ) ] );
 		}
 
 		if ( ( $donation['transaction_id'] ?? '' ) !== $order_id ) {
+			$this->log_capture_failure(
+				$donation_id,
+				'order_mismatch',
+				$order_id,
+				[ 'reason' => __( 'The order id sent for capture is not the one stored on this donation.', 'suredonation' ) ]
+			);
 			wp_send_json_error( [ 'message' => __( 'Payment verification failed.', 'suredonation' ) ] );
 		}
 
 		// Prevent status rollback on replay.
-		if ( 'pending' !== ( $donation['payment_status'] ?? '' ) ) {
+		$current_status = $donation['payment_status'] ?? '';
+		if ( 'pending' !== $current_status ) {
+			$this->log_capture_failure(
+				$donation_id,
+				'not_pending',
+				$order_id,
+				[
+					'reason'         => __( 'Capture was not attempted because the donation is no longer pending.', 'suredonation' ),
+					'payment_status' => $current_status,
+				]
+			);
 			wp_send_json_error( [ 'message' => __( 'Donation is not in pending state.', 'suredonation' ) ] );
 		}
 
@@ -281,15 +352,71 @@ class PayPal_Frontend {
 		);
 
 		if ( is_wp_error( $result ) ) {
-			wp_send_json_error( [ 'message' => esc_html( $result->get_error_message() ) ] );
+			// PayPal's own codes. INSTRUMENT_DECLINED arrives here, among the
+			// issues, and is the one failure on this branch where nothing is
+			// wrong with the site.
+			$issues = is_array( $result->get_error_data() ) ? Helper::get_string_value( $result->get_error_data()['codes'] ?? '' ) : '';
+
+			// The failure behind ticket 1521527 (PAYEE_ACCOUNT_NOT_VERIFIED) arrived
+			// here, was formatted into the donor's error message, and was then
+			// discarded — leaving an activity log that read only "Donation Created".
+			// Record the gateway's own reason before answering.
+			$this->log_capture_failure(
+				$donation_id,
+				'capture_request_failed',
+				$order_id,
+				[
+					'code'   => $result->get_error_code(),
+					'reason' => $result->get_error_message(),
+					// PayPal's own codes, kept out of the message but recorded so
+					// support can quote them. The raw payload is deliberately not
+					// stored: it rendered as a truncated JSON blob saying the same
+					// thing as the reason above.
+					'issues' => $issues,
+				]
+			);
+
+			// Same rule as the order-creation path above: PayPal's error names and
+			// per-field issue strings are useful to an admin reading the activity
+			// log, not to an unauthenticated donor mid-checkout — and they put the
+			// merchant's account state on a public page.
+			//
+			// One bit of it does go back: whether the funding instrument was
+			// declined. The browser cannot tell that from any other capture
+			// failure - both arrive as success:false with the message above - and
+			// it has to, because a decline is the gateway working and must not be
+			// recorded as a donation the site lost. A decline is the donor's own
+			// news and names nothing about the merchant's account, so it carries
+			// none of what the message withholds.
+			wp_send_json_error(
+				[
+					'message'  => __( 'We could not complete your payment. Please try again, or contact us if you have already been charged.', 'suredonation' ),
+					'declined' => false !== stripos( $issues, 'INSTRUMENT_DECLINED' ),
+				]
+			);
 		}
 
 		$capture_status = isset( $result['status'] ) && is_string( $result['status'] ) ? $result['status'] : '';
 
 		if ( 'COMPLETED' !== $capture_status ) {
-			$error_message = ! empty( $result['message'] ) && is_string( $result['message'] ) ? $result['message'] : __( 'Payment capture failed.', 'suredonation' );
-			Donations::add_log( $donation_id, 'error', esc_html( $error_message ), [ 'status' => $capture_status ] );
-			wp_send_json_error( [ 'message' => esc_html( $error_message ) ] );
+			$error_message = ! empty( $result['message'] ) && is_string( $result['message'] ) ? $result['message'] : __( 'PayPal did not report a completed capture.', 'suredonation' );
+			$this->log_capture_failure(
+				$donation_id,
+				'capture_not_completed',
+				$order_id,
+				[
+					'status' => '' !== $capture_status ? $capture_status : __( 'none returned', 'suredonation' ),
+					'reason' => $error_message,
+				]
+			);
+			// The other shape a decline takes: PayPal answers the call but reports
+			// the capture as DECLINED rather than COMPLETED.
+			wp_send_json_error(
+				[
+					'message'  => __( 'We could not complete your payment. Please try again, or contact us if you have already been charged.', 'suredonation' ),
+					'declined' => 0 === strcasecmp( 'DECLINED', $capture_status ),
+				]
+			);
 		}
 
 		// Extract capture ID for refund operations.
@@ -299,18 +426,59 @@ class PayPal_Frontend {
 		$captured_amount = $this->extract_captured_amount( $result );
 		$expected_amount = (float) ( $donation['amount'] ?? 0 ) + (float) ( $donation['fees_covered'] ?? 0 );
 
-		if ( $captured_amount > 0 && abs( $captured_amount - $expected_amount ) > 0.01 ) {
+		// A capture response without a parsable amount fails closed (GIT-551)
+		// and is treated exactly like a mismatch. The middleware's
+		// `orders/capture` passes PayPal's capture response through, and its
+		// purchase_units[0].payments.captures[0] carries the amount alongside
+		// the capture id used for refunds.
+		$amount_missing = $captured_amount <= 0;
+
+		if ( $amount_missing || abs( $captured_amount - $expected_amount ) > 0.01 ) {
 			Donations::update_status( $donation_id, 'suspicious' );
 			Donations::add_log(
 				$donation_id,
 				'security_warning',
-				__( 'Captured amount does not match expected amount', 'suredonation' ),
+				$amount_missing
+					? __( 'Captured amount missing from PayPal response', 'suredonation' )
+					: __( 'Captured amount does not match expected amount', 'suredonation' ),
 				[
 					'captured' => $captured_amount,
 					'expected' => $expected_amount,
+					'order_id' => PayPal_Helper::clean_log_value( $order_id ),
+					'mode'     => PayPal_Helper::clean_log_value( $mode ),
 				]
 			);
-			wp_send_json_error( [ 'message' => __( 'Payment amount verification failed.', 'suredonation' ) ] );
+			// The one branch on this route that the donor's money has already
+			// passed through: PayPal reported COMPLETED, so the funds moved and
+			// only our record of them is wrong. That belongs on the dashboard,
+			// and it is recorded here rather than left to the browser to report
+			// back: everything the entry needs is already known and verified at
+			// this point, where the capture response is in hand.
+			$mismatch_campaign = isset( $donation['campaign_id'] ) ? absint( $donation['campaign_id'] ) : 0;
+
+			Debug_Log::append(
+				[
+					'type'           => 'finalize',
+					'gateway'        => 'paypal',
+					'mode'           => $mode,
+					'source'         => 'paypal:verify_order',
+					'message'        => $amount_missing
+						? 'PayPal reported a capture without an amount, so the donation was marked suspicious'
+						: 'PayPal captured an amount that does not match the donation, which was marked suspicious',
+					'donation_id'    => $donation_id,
+					'currency'       => Helper::get_string_value( $donation['currency'] ?? '' ),
+					'campaign_id'    => $mismatch_campaign,
+					'campaign_title' => $mismatch_campaign > 0 ? Helper::get_string_value( get_the_title( $mismatch_campaign ) ) : '',
+				],
+				'payment'
+			);
+
+			wp_send_json_error(
+				[
+					'message'  => __( 'Payment amount verification failed.', 'suredonation' ),
+					'captured' => true,
+				]
+			);
 		}
 
 		// Update donation status.
@@ -342,6 +510,35 @@ class PayPal_Frontend {
 			]
 		);
 
+		if ( ! $update_result ) {
+			// The exact state this log exists for: PayPal has the money and our
+			// row does not say so. Nothing else reports it. The donation's own
+			// activity log above records it, but that is a per-donation screen
+			// nobody opens unless they already suspect the donation, and the
+			// response below is deliberately a success - the donor did pay, and
+			// this is the site's bookkeeping to repair, not their problem - so
+			// the browser never sees a failure to report either.
+			//
+			// 'finalize' is the one place that label is literally true: the
+			// capture completed, and what came after it did not.
+			$failed_campaign = isset( $donation['campaign_id'] ) ? absint( $donation['campaign_id'] ) : 0;
+
+			Debug_Log::append(
+				[
+					'type'           => 'finalize',
+					'gateway'        => 'paypal',
+					'mode'           => $mode,
+					'source'         => 'paypal:verify_order',
+					'message'        => 'PayPal reported the capture completed but the donation status update failed',
+					'donation_id'    => $donation_id,
+					'currency'       => Helper::get_string_value( $donation['currency'] ?? '' ),
+					'campaign_id'    => $failed_campaign,
+					'campaign_title' => $failed_campaign > 0 ? Helper::get_string_value( get_the_title( $failed_campaign ) ) : '',
+				],
+				'payment'
+			);
+		}
+
 		// Send confirmation email.
 		$campaign_id   = isset( $donation['campaign_id'] ) ? absint( $donation['campaign_id'] ) : 0;
 		$form_id       = isset( $donation['form_id'] ) ? absint( $donation['form_id'] ) : 0;
@@ -366,6 +563,137 @@ class PayPal_Frontend {
 				'captureId'  => $capture_id,
 				'message'    => Helper::render_confirmation_message( $donation_id ),
 			]
+		);
+	}
+
+	/**
+	 * Mark a pending donation abandoned when the donor leaves PayPal.
+	 *
+	 * The row is created at button-click so the capture step can find it, which
+	 * left every abandoned checkout sitting in `pending` — indistinguishable
+	 * from a payment stuck mid-flight. Recording abandonment separately from
+	 * `failed` is the point: `failed` means a payment was attempted and
+	 * declined, and mixing the two would hide our own capture failure rate
+	 * inside the ordinary rate at which donors change their minds.
+	 *
+	 * Only catches an explicit cancel. A donor who closes the tab outright still
+	 * leaves the row pending — recovering those needs a reconciler, which is
+	 * tracked separately.
+	 *
+	 * @return void
+	 * @since 1.5.1
+	 */
+	public function abandon_paypal_order() {
+		check_ajax_referer( 'suredonation_donation_form', 'nonce' );
+
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- Nonce verified above.
+		$order_id    = isset( $_POST['order_id'] ) ? sanitize_text_field( wp_unslash( $_POST['order_id'] ) ) : '';
+		$donation_id = isset( $_POST['donation_id'] ) ? absint( $_POST['donation_id'] ) : 0;
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+
+		if ( empty( $order_id ) || empty( $donation_id ) ) {
+			wp_send_json_error( [ 'message' => __( 'Missing required parameters.', 'suredonation' ) ] );
+		}
+
+		$donation = Donations::get( $donation_id );
+		if ( ! $donation ) {
+			wp_send_json_error( [ 'message' => __( 'Donation not found.', 'suredonation' ) ] );
+		}
+
+		// Same pairing check as the capture path: the caller has to hold the
+		// PayPal order id that belongs to this donation, so one donor cannot
+		// close another's donation.
+		if ( ( $donation['transaction_id'] ?? '' ) !== $order_id ) {
+			wp_send_json_error( [ 'message' => __( 'Payment verification failed.', 'suredonation' ) ] );
+		}
+
+		// Anything that has left pending has been decided by the gateway, and a
+		// late cancel must never walk a completed donation back. Reported as
+		// success because the caller is bookkeeping, not asking for a change.
+		if ( 'pending' !== ( $donation['payment_status'] ?? '' ) ) {
+			wp_send_json_success( [ 'status' => $donation['payment_status'] ?? '' ] );
+		}
+
+		Donations::update_status( $donation_id, 'abandoned' );
+
+		Donations::add_log(
+			$donation_id,
+			'abandoned',
+			__( 'Donor left PayPal without approving the payment', 'suredonation' ),
+			[
+				'order_id' => PayPal_Helper::clean_log_value( $order_id ),
+				'mode'     => Payment_Helper::get_payment_mode(),
+			]
+		);
+
+		wp_send_json_success( [ 'status' => 'abandoned' ] );
+	}
+
+	/**
+	 * Record why a PayPal capture attempt did not go through.
+	 *
+	 * Every early return in verify_paypal_order() used to be silent, so a real
+	 * capture failure looked exactly like an abandoned checkout: the donation's
+	 * activity log read only "Donation Created" and the reason PayPal gave was
+	 * shown to the donor and then dropped. Each caller names the check that
+	 * fired, so a log entry says which stage failed rather than only that
+	 * something did.
+	 *
+	 * @param int                  $donation_id Donation ID. 0 when the request never named one.
+	 * @param string               $stage       Which check or call failed.
+	 * @param string               $order_id    PayPal order id as submitted, may be empty.
+	 * @param array<string, mixed> $data        Extra detail to record against the donation.
+	 * @return void
+	 * @since 1.5.1
+	 */
+	private function log_capture_failure( $donation_id, $stage, $order_id, $data = [] ) {
+		if ( empty( $donation_id ) ) {
+			// add_log() writes to the donation row, so a request that never named
+			// a donation has nowhere to be recorded.
+			return;
+		}
+
+		// Checked before the transient below rather than left to add_log(): this
+		// endpoint is public and unauthenticated, and the id arrives straight off
+		// the request. Keying a transient off an unverified id lets a caller mint
+		// two wp_options rows per request over an unbounded key space simply by
+		// walking ids that name no donation. add_log() refuses the write, but the
+		// transient would already be stored.
+		if ( ! Donations::get( $donation_id ) ) {
+			return;
+		}
+
+		// This endpoint is public and the donor's browser may retry it, so an
+		// unguarded entry per request would grow the row's log column without
+		// bound. One entry per donation per stage per minute, as the webhook
+		// listener does for repeated deliveries of the same event.
+		$lock_key = 'suredonation_paypal_capture_fail_' . md5( $donation_id . '|' . $stage );
+		if ( get_transient( $lock_key ) ) {
+			return;
+		}
+		set_transient( $lock_key, true, MINUTE_IN_SECONDS );
+
+		$entry = array_merge(
+			[
+				'stage'    => $stage,
+				'order_id' => $order_id,
+				'mode'     => Payment_Helper::get_payment_mode(),
+			],
+			$data
+		);
+
+		// Part of this comes straight from a middleware or PayPal response, which
+		// is neither escaped nor length-limited at source, and all of it is
+		// rendered as text in the admin.
+		foreach ( $entry as $key => $value ) {
+			$entry[ $key ] = PayPal_Helper::clean_log_value( $value );
+		}
+
+		Donations::add_log(
+			$donation_id,
+			'capture_failed',
+			__( 'PayPal capture did not complete', 'suredonation' ),
+			$entry
 		);
 	}
 
@@ -410,6 +738,49 @@ class PayPal_Frontend {
 	}
 
 	/**
+	 * Whether a validation rejection is the donor's to fix rather than a fault.
+	 *
+	 * The browser sees one shape for every rejection - success:false and a
+	 * sentence - so it cannot tell "this campaign ended last week", which is a
+	 * setting working, from "PayPal is not configured", which is a site that
+	 * takes no money at all. Guessing from the presence of field errors covers
+	 * only half of them: a missing email and a paused campaign both arrive with
+	 * no field map, and both are the donor's side of the line.
+	 *
+	 * So the answer is sent with the response, and this is the list. The test
+	 * for membership is that the same donor could succeed by changing what they
+	 * typed or by coming back when the campaign reopens. Everything absent from
+	 * it stays a fault, because the rest mean donations are failing for
+	 * everybody until somebody with admin access fixes the site.
+	 *
+	 * Two codes look like they belong here and do not. 'invalid_submission' is
+	 * the wrapper around validate_submission(), which also carries the amount
+	 * check's "Payment configuration not found for this form." - a broken form
+	 * configuration, not a mistyped field. Which of the two it is travels on the
+	 * error as `donor_side`, read beside this list where the response is built,
+	 * so an amount under the minimum is the donor's and a broken configuration
+	 * is still a fault - the same split Stripe makes from the same flag.
+	 * 'payment_type_mismatch' means pro's bundle never evaluated, so a recurring
+	 * form is being charged once; it fails for every donor and stays a fault.
+	 *
+	 * @param string $code Error code from extract_and_validate_form_data().
+	 * @since 1.7.0
+	 * @return bool True when the donor can clear it themselves.
+	 */
+	private static function is_donor_side_rejection( $code ) {
+		return in_array(
+			$code,
+			[
+				'missing_email',
+				'invalid_amount',
+				'campaign_unavailable',
+				'campaign_paused',
+			],
+			true
+		);
+	}
+
+	/**
 	 * Extract and validate common form data from POST.
 	 *
 	 * @return array<string, mixed>|\WP_Error Validated form data or error.
@@ -428,7 +799,10 @@ class PayPal_Frontend {
 		// Derive the donor phone from the validated mapped field, not a separate
 		// unvalidated $_POST['donor_phone'] (see Payment_Helper::get_mapped_donor_phone).
 		$donor_phone = Payment_Helper::get_mapped_donor_phone( $form_id );
-		$block_id    = isset( $_POST['block_id'] ) ? sanitize_text_field( wp_unslash( $_POST['block_id'] ) ) : '';
+		// Likewise for the optional public message, read from the form's Donor
+		// Comment field (see Payment_Helper::get_mapped_donor_comment).
+		$donor_comment = Payment_Helper::get_mapped_donor_comment( $form_id );
+		$block_id      = isset( $_POST['block_id'] ) ? sanitize_text_field( wp_unslash( $_POST['block_id'] ) ) : '';
 		// Display-only flag: the donor's real name/email/phone are still stored
 		// and only public surfaces mask them.
 		$is_anonymous = Payment_Helper::get_submitted_is_anonymous( $form_id );
@@ -446,7 +820,7 @@ class PayPal_Frontend {
 			return new \WP_Error( 'missing_email', __( 'Email address is required.', 'suredonation' ) );
 		}
 
-		$currency = Payment_Helper::get_currency();
+		$currency = Payment_Helper::get_submitted_currency();
 
 		// Basic amount validation — must be positive regardless of form context.
 		if ( $amount <= 0 ) {
@@ -460,11 +834,34 @@ class PayPal_Frontend {
 			return new \WP_Error( 'invalid_form', __( 'Invalid form configuration.', 'suredonation' ) );
 		}
 
+		// A form configured for recurring must never be charged once. When pro's
+		// bundle has not evaluated -- a failed deploy, a 404'd asset, or pro
+		// bailing on the free version floor after SUREDONATION_PRO_VER is already
+		// defined -- the frontend falls through to this one-time path while the
+		// markup still presents the form as recurring. validate_payment_type() is
+		// symmetric and pro already calls it for the subscription direction; this
+		// closes the other side, server-side, whatever the client did.
+		$type_validation = Payment_Helper::validate_payment_type( 'one-time', $form_id, $block_id );
+		if ( ! $type_validation['valid'] ) {
+			return new \WP_Error( 'payment_type_mismatch', $type_validation['message'] );
+		}
+
 		// Validate field values + amount against block configuration.
 		$donation_amount   = $amount - $fees_covered;
-		$validation_result = Payment_Helper::validate_submission( Payment_Helper::get_submitted_fields(), $donation_amount, $currency, $form_id, $block_id, 'paypal' );
+		$validation_result = Payment_Helper::validate_submission( Payment_Helper::get_submitted_fields(), $donation_amount, $currency, $form_id, $block_id, 'paypal', 'one-time' );
 		if ( ! $validation_result['valid'] ) {
-			return new \WP_Error( 'invalid_submission', $validation_result['message'], [ 'fieldErrors' => $validation_result['field_errors'] ] );
+			// A closed campaign's refusal is donor-side (is_donor_side_rejection()), not a fault.
+			if ( ! empty( $validation_result['blocked'] ) ) {
+				return new \WP_Error( 'campaign_unavailable', $validation_result['message'] );
+			}
+			return new \WP_Error(
+				'invalid_submission',
+				$validation_result['message'],
+				[
+					'fieldErrors' => $validation_result['field_errors'],
+					'donor_side'  => ! empty( $validation_result['donor_side'] ),
+				]
+			);
 		}
 
 		if ( ! PayPal_Helper::is_paypal_connected() ) {
@@ -540,7 +937,7 @@ class PayPal_Frontend {
 			}
 
 			if ( $cover_fees ) {
-				$expected_fees = Payment_Helper::calculate_fee( $base_amount, $fee_percentage, $fee_fixed );
+				$expected_fees = Payment_Helper::calculate_fee( $base_amount, $fee_percentage, $fee_fixed, $currency );
 				$fees_covered  = $expected_fees;
 				$amount        = $base_amount + $fees_covered;
 			}
@@ -554,6 +951,7 @@ class PayPal_Frontend {
 			'donor_email'    => $donor_email,
 			'donor_name'     => $donor_name,
 			'donor_phone'    => $donor_phone,
+			'donor_comment'  => $donor_comment,
 			'is_anonymous'   => $is_anonymous,
 			'form_id'        => $form_id,
 			'block_id'       => $block_id,

@@ -9,16 +9,23 @@
 
 namespace SureCookie\Inc\Utils;
 
+use SureCookie\Admin\Live_Versions;
 use SureCookie\Admin\Product_Promotion;
+use SureCookie\Inc\API\ScanHistory;
 use SureCookie\Inc\Database\ConsentLog;
+use SureCookie\Inc\Functions\ConsentState;
 use SureCookie\Inc\Functions\Get;
 use SureCookie\Inc\Functions\Helper;
 use SureCookie\Inc\Functions\Sanitize;
 use SureCookie\Inc\Functions\Settings;
 use SureCookie\Inc\Integrations\WpConsentApi\Consent_Handler;
 use SureCookie\Inc\Modules\AssistedScan\Utils as AssistedScanUtils;
+use SureCookie\Inc\Modules\BusinessDetails\Shortcode as Business_Shortcodes;
+use SureCookie\Inc\Modules\Nudges\Promotion;
 use SureCookie\Inc\Modules\Nudges\Utils;
+use SureCookie\Inc\Modules\PrivacyPolicy\Countries;
 use SureCookie\Inc\Modules\ScriptBlocking\Blocker;
+use SureCookie\Inc\Modules\ScriptBlocking\Blocking_Surface;
 use SureCookie\Inc\Modules\ScriptBlocking\Utils as Blocking_Utils;
 use SureCookie\Inc\Modules\SiteScanner\SaasClient;
 use SureCookie\Inc\Modules\SiteScanner\Utils as SiteScannerUtils;
@@ -42,6 +49,25 @@ class LocalizeData {
 	 * @since 1.2.1
 	 */
 	private const STALE_TOKEN_MAX_AGE_BUCKETS = 720;
+
+	/**
+	 * The only `website_links` keys the public bundle reads (3 call sites in
+	 * build/public.js, both branding anchors). The other 32 are admin-only CTAs,
+	 * so the frontend payload ships just these two.
+	 *
+	 * @since 1.6.0
+	 */
+	private const FRONTEND_WEBSITE_LINK_KEYS = [ 'banner_branding', 'preferences_modal_branding' ];
+
+	/**
+	 * Consent-log REST routes the frontend posts to.
+	 *
+	 * @since 1.7.0
+	 */
+	private const CONSENT_LOG_ROUTES = [
+		'create_log' => 'surecookie/v1/consent-logs/create-log',
+		'token'      => 'surecookie/v1/consent-logs/token',
+	];
 	/**
 	 * Get keyed map of UTM-tagged outbound marketing links.
 	 *
@@ -67,11 +93,12 @@ class LocalizeData {
 			'preferences_modal_branding'     => [ '', 'preferences_modal_branding' ],
 			'resource_blocking_docs'         => [ 'docs/resource-blocking/', 'resource_blocking_docs' ],
 			'scan_cookies_learn_more'        => [ 'docs/', 'scan_cookies_learn_more' ],
-			'auth_drawer_learn_more'         => [ 'docs/', 'auth_drawer_learn_more' ],
 			'scanning_logs_support'          => [ 'support/', 'scanning_logs_support' ],
 			'deactivation_survey_support'    => [ 'contact/', 'deactivation_survey_support' ],
 			'usage_optin'                    => [ 'share-usage-data/', 'usage_optin' ],
 			'scan_booster'                   => [ 'pricing/', 'plugin_limit_banner' ],
+			'docs_compliance_check'          => [ 'docs/', 'docs_compliance_check' ],
+			'docs_data_requests'             => [ 'docs/handling-data-requests/', 'docs_data_requests' ],
 
 			// Pro upgrade CTAs - all point at /pricing/, attributed by `utm_content`.
 			'pricing_submenu_link_upgrade'   => [ 'pricing/', 'pricing_submenu_link_upgrade' ],
@@ -88,6 +115,10 @@ class LocalizeData {
 			'pricing_geo_rules_banner'       => [ 'pricing/', 'pricing_geo_rules_banner' ],
 			'pricing_hide_banner_pages'      => [ 'pricing/', 'pricing_hide_banner_pages' ],
 			'pricing_learn_upgrade'          => [ 'pricing/', 'pricing_learn_upgrade' ],
+			'pricing_compliance_check'       => [ 'pricing/', 'pricing_compliance_check' ],
+			'pricing_data_requests'          => [ 'pricing/', 'pricing_data_requests' ],
+			'coming_soon_iab_tcf'            => [ 'pricing/', 'coming_soon_iab_tcf' ],
+			'coming_soon_additional_consent' => [ 'pricing/', 'coming_soon_additional_consent' ],
 		];
 
 		$links = [];
@@ -104,7 +135,8 @@ class LocalizeData {
 		 *
 		 * @param array<string, string> $links Map of edge identifier => UTM-tagged URL.
 		 */
-		return apply_filters( 'surecookie_website_links', $links );
+		$filtered = apply_filters( 'surecookie_website_links', $links );
+		return is_array( $filtered ) ? $filtered : $links;
 	}
 
 	/**
@@ -116,7 +148,7 @@ class LocalizeData {
 	 * inherits the icon without its own map.
 	 *
 	 * @return array<string, string> Route path => UTM-tagged doc URL.
-	 * @since x.x.x
+	 * @since 1.5.0
 	 */
 	public static function get_page_doc_links(): array {
 		$pages = [
@@ -125,10 +157,16 @@ class LocalizeData {
 			'/cookie-manager/auto-scan'               => 'docs/automatic-scheduled-scanning/',
 			'/cookie-manager/known-services'          => 'docs/using-known-services/',
 			'/cookie-manager/create'                  => 'docs/cookie-manager/',
-			'/cookie-manager/cookie-policy'           => 'docs/how-to-generate-cookie-policy-page/',
 			'/cookie-manager/scripts-and-embeds'      => 'docs/resource-script-blocking/',
 			'/cookie-manager/geo-rules'               => 'docs/how-to-set-up-geographic-targeting/',
 			'/cookie-manager/consent-sharing'         => 'docs/consent-forwarding-multisite-network/',
+
+			// Compliance. No entry for the Compliance Check screen until its
+			// article is published: omission is what hides the header icon
+			// rather than pointing it at a page that does not exist.
+			'/compliance/cookie-policy'               => 'docs/how-to-generate-cookie-policy-page/',
+			'/compliance/privacy-policy'              => 'docs/generating-a-privacy-policy-page/',
+			'/compliance/business-details'            => 'docs/setting-up-your-business-details/',
 
 			// Settings > Banner.
 			'/banner/content'                         => 'docs/customizing-banner-content/',
@@ -151,6 +189,7 @@ class LocalizeData {
 			// Settings > Tools.
 			'/settings/tools/mcp'                     => 'docs/connecting-ai-assistants-mcp/',
 			'/settings/tools/import-export'           => 'docs/importing-and-exporting-surecookie-settings/',
+			'/settings/tools/migration'               => 'docs/migrating-from-wpconsent-to-surecookie/',
 
 			// Settings > License (Pro).
 			'/settings/license'                       => 'docs/installing-surecookie-pro/',
@@ -170,11 +209,12 @@ class LocalizeData {
 		 * Filter the per-page doc links before they are exposed to JS, so pro/addons
 		 * can point their own admin routes at an article.
 		 *
-		 * @since x.x.x
+		 * @since 1.5.0
 		 *
 		 * @param array<string, string> $links Map of route path => UTM-tagged doc URL.
 		 */
-		return apply_filters( 'surecookie_page_doc_links', $links );
+		$filtered = apply_filters( 'surecookie_page_doc_links', $links );
+		return is_array( $filtered ) ? $filtered : $links;
 	}
 
 	/**
@@ -184,7 +224,7 @@ class LocalizeData {
 	 * @since 0.0.1-beta.2
 	 */
 	public static function get_translatable_defaults(): array {
-		$keys = [ 'message_heading', 'message_description', 'preferences_modal_heading', 'preferences_modal_description', 'placeholder_description' ];
+		$keys = [ 'message_heading', 'message_description', 'preferences_modal_heading', 'preferences_modal_description', 'placeholder_description', 'accept_btn_text', 'accept_all_btn_text', 'decline_btn_text', 'preferences_btn_text' ];
 		return array_map( 'strval', array_intersect_key( Settings::get_settings_defaults(), array_flip( $keys ) ) );
 	}
 
@@ -209,61 +249,82 @@ class LocalizeData {
 		$has_consent_logs_gate_passed = $total_consent_logs >= 10;
 		$should_show_upgrade_notice   = $has_install_age_gate_passed || $has_consent_logs_gate_passed;
 
-		return apply_filters(
-			'surecookie_localized_admin_data',
-			[
-				// AJAX & REST API.
-				'ajaxurl'                    => admin_url( 'admin-ajax.php' ),
-				'adminUrl'                   => admin_url(),
-				'nonce'                      => wp_create_nonce( 'wp_rest' ),
+		$defaults = [
+			// AJAX & REST API.
+			'ajaxurl'                    => admin_url( 'admin-ajax.php' ),
+			'adminUrl'                   => admin_url(),
+			'nonce'                      => wp_create_nonce( 'wp_rest' ),
 
-				// Plugin data.
-				'promotionalPlugins'         => $promotional_plugins,
-				'promotionalShuffleId'       => $shuffle_id,
-				'cookieCategories'           => Settings::get( 'cookie_categories' ),
-				'colorPalettes'              => Get::color_palette_codes(),
-				'nudges'                     => Utils::get_instance()->get_nudges(),
-				'site_activity'              => [
-					'active'      => $recent_consent_logs >= $active_threshold,
-					'recent_logs' => $recent_consent_logs,
-					'threshold'   => $active_threshold,
-					'window_days' => ConsentLog::active_site_window_days(),
-				],
-				'is_pro_active'              => Helper::is_pro_active(),
-				'is_pro_installed'           => Helper::is_pro_installed(),
-				'website_links'              => self::get_website_links(),
-				'page_doc_links'             => self::get_page_doc_links(),
-				'core_version'               => SURECOOKIE_VERSION,
-				'eu_countries'               => Get::eu_countries(),
-				'navMenus'                   => Get::nav_menus(),
+			// Plugin data.
+			'promotionalPlugins'         => $promotional_plugins,
+			'promotionalShuffleId'       => $shuffle_id,
+			'cookieCategories'           => Settings::get( 'cookie_categories' ),
+			'colorPalettes'              => Get::color_palette_codes(),
+			'nudges'                     => Utils::get_instance()->get_nudges(),
+			'site_activity'              => [
+				'active'      => $recent_consent_logs >= $active_threshold,
+				'recent_logs' => $recent_consent_logs,
+				'threshold'   => $active_threshold,
+				'window_days' => ConsentLog::active_site_window_days(),
+			],
+			'is_pro_active'              => Helper::is_pro_active(),
+			'is_pro_installed'           => Helper::is_pro_installed(),
+			'promotion'                  => Promotion::get_instance()->get_for_current_user(),
+			// Which scan this admin has already read the dashboard notice for.
+			// On the blob rather than its own request: the notice decides whether
+			// to render at all, so a round trip would flash it and take it away.
+			'scan_notice_seen'           => ScanHistory::get_notice_seen_stamp( get_current_user_id() ),
+			'website_links'              => self::get_website_links(),
+			'page_doc_links'             => self::get_page_doc_links(),
+			'core_version'               => SURECOOKIE_VERSION,
+			'eu_countries'               => Get::eu_countries(),
+			'navMenus'                   => Get::nav_menus(),
 
-				// Timezone data.
-				'siteTimezone'               => wp_timezone_string(),
-				'gmtOffset'                  => (float) get_option( 'gmt_offset' ),
+			// Timezone data.
+			'siteTimezone'               => wp_timezone_string(),
+			'gmtOffset'                  => (float) get_option( 'gmt_offset' ),
 
-				// Common data. Kept for back-compat with existing consumers; now UTM-tagged via the marketing-link helper.
-				'defaults'                   => self::get_translatable_defaults(),
-				'helpLink'                   => Helper::get_marketing_link( 'docs/', 'help_center' ),
-				'whatsNewLink'               => Helper::get_marketing_link( 'whats-new/', 'whats_new' ),
-				'termsConditionsURL'         => Helper::get_marketing_link( 'terms-and-conditions/', 'admin_terms_conditions' ),
-				'maxScanPages'               => SiteScannerUtils::get_max_scan_pages(),
+			// Common data. Kept for back-compat with existing consumers; now UTM-tagged via the marketing-link helper.
+			'defaults'                   => self::get_translatable_defaults(),
+			'helpLink'                   => Helper::get_marketing_link( 'docs/', 'help_center' ),
+			'whatsNewLink'               => Helper::get_marketing_link( 'whats-new/', 'whats_new' ),
+			'termsConditionsURL'         => Helper::get_marketing_link( 'terms-and-conditions/', 'admin_terms_conditions' ),
+			'maxScanPages'               => SiteScannerUtils::get_max_scan_pages(),
 
-				// Assisted Scan: a browser-collected fallback for sites our scanner cannot reach.
-				'assistedScanEnabled'        => AssistedScanUtils::is_enabled(),
-				'assistedMaxScanPages'       => AssistedScanUtils::get_max_pages(),
+			// Assisted Scan: a browser-collected fallback for sites our scanner cannot reach.
+			'assistedScanEnabled'        => AssistedScanUtils::is_enabled(),
+			'assistedMaxScanPages'       => AssistedScanUtils::get_max_pages(),
 
-				// Cron related data.
-				'isCronAvailable'            => (bool) $cron_status,
-				'cronType'                   => $cron_status ? $cron_status : 'unavailable',
-				'is_local_site'              => SaasClient::is_local_site(),
-				'show_upgrade_notice'        => $should_show_upgrade_notice,
+			// Cron related data.
+			'isCronAvailable'            => (bool) $cron_status,
+			'cronType'                   => $cron_status ? $cron_status : 'unavailable',
+			'is_local_site'              => SaasClient::is_local_site(),
+			'show_upgrade_notice'        => $should_show_upgrade_notice,
+			'version_update'             => Live_Versions::get_update_notice(),
 
-				// Admin & user data.
-				'wp_dashboard_url'           => admin_url( 'admin.php' ),
-				'onboarding_complete_status' => get_option( SURECOOKIE_ONBOARDING_COMPLETED_OPTION, false ) ? 'yes' : 'no',
-				'can_manage_settings'        => current_user_can( SURECOOKIE_CAPABILITY ),
-			]
-		);
+			// Admin & user data.
+			'wp_dashboard_url'           => admin_url( 'admin.php' ),
+			'onboarding_complete_status' => get_option( SURECOOKIE_ONBOARDING_COMPLETED_OPTION, false ) ? 'yes' : 'no',
+			'can_manage_settings'        => current_user_can( Helper::capability() ),
+			// False renders the Custom CSS editor read-only: the save is refused
+			// without this cap, which on multisite means all but a Super Admin.
+			'can_edit_custom_css'        => current_user_can( 'unfiltered_html' ),
+			// Core maps this to manage_network on multisite, where
+			// the plugin capability does not reach, so the UI hides the
+			// "use as WordPress privacy page" action instead of failing it.
+			'can_manage_privacy_options' => current_user_can( 'manage_privacy_options' ),
+			'business_shortcodes'        => Business_Shortcodes::for_admin(),
+			'countries'                  => Countries::options(),
+			// False hides the consent-log IP and Country columns, which hold only
+			// a redaction marker on a site that opted out of IP capture.
+			'consent_log_ip_enabled'     => Helper::consent_log_ip_enabled(),
+			// Lets Scripts and Embeds judge an unsaved category the way the blocker will.
+			'skippable_categories'       => Blocking_Surface::skippable_categories(),
+		];
+
+		$filtered = apply_filters( 'surecookie_localized_admin_data', $defaults );
+
+		return is_array( $filtered ) ? $filtered : $defaults;
 	}
 
 	/**
@@ -273,28 +334,50 @@ class LocalizeData {
 	 * @since 0.0.1
 	 */
 	public static function get_frontend_data(): array {
+		$cookie_policy = Get::cookie_policy_page_details();
+
 		$data = array_merge(
 			Settings::get_public_settings_dataset(),
+			// The bundle never spells a cookie name: one site, one scope, named here (#1347).
+			ConsentState::browser_contract(),
 			[
-				'eu_countries'             => Get::eu_countries(),
-				'scanned_cookies'          => Get::all_scanned_cookies(),
-				'cookie_policy_page_url'   => Get::cookie_policy_page_details()['url'] ?? '',
-				'cookie_policy_page_title' => Get::cookie_policy_page_details()['title'] ?? '',
-				'locale'                   => get_locale(),
-				'siteTimezone'             => wp_timezone_string(),
-				'gmtOffset'                => (float) get_option( 'gmt_offset' ),
-				'consent_log_token'        => self::get_consent_log_token(),
+				'eu_countries'              => Get::eu_countries(),
+				'scanned_cookies'           => Get::all_scanned_cookies(),
+				'cookie_policy_page_url'    => $cookie_policy['url'] ?? '',
+				'cookie_policy_page_title'  => $cookie_policy['title'] ?? '',
+				// Rendered as first-class links inside the consent UI: with the
+				// overlay on, nothing outside it is reachable (#1244).
+				'policy_links'              => Get::consent_policy_links(),
+				// Who receives the data per category, and the third countries it
+				// may reach. Empty for a category with nothing to disclose.
+				'category_disclosure'       => Get::category_disclosure(),
+				'locale'                    => get_locale(),
+				'siteTimezone'              => wp_timezone_string(),
+				'gmtOffset'                 => (float) get_option( 'gmt_offset' ),
+				'consent_log_token'         => self::get_consent_log_token(),
 				// Full endpoint URLs (not a root to join) so the frontend fetch() works on plain-permalink sites too.
-				'api'                      => [
-					'create_log' => esc_url_raw( rest_url( 'surecookie/v1/consent-logs/create-log' ) ),
-					'token'      => esc_url_raw( rest_url( 'surecookie/v1/consent-logs/token' ) ),
-				],
+				'api'                       => self::consent_log_endpoints(),
 				// Exposed so frontend banner / preferences modal branding links carry UTM attribution.
-				'website_links'            => self::get_website_links(),
+				// Narrowed to the keys the public bundle reads - the admin CTAs behind the rest
+				// are dead weight in every visitor's HTML.
+				'website_links'             => array_intersect_key(
+					self::get_website_links(),
+					array_flip( self::FRONTEND_WEBSITE_LINK_KEYS )
+				),
 				// Static UI chrome localized server-side - the public bundle
 				// ships without wp-i18n, so it cannot translate at runtime.
-				'branding_powered_by'      => __( 'Powered by', 'surecookie' ),
-				'placeholder'              => self::get_placeholder_data(),
+				'branding_powered_by'       => __( 'Powered by', 'surecookie' ),
+				'placeholder'               => self::get_placeholder_data(),
+				// Off for a scan, an excluded region or a bypassed page; vendor hand-offs follow it.
+				'blocking'                  => Blocker::get_instance()->should_process(),
+				// True while `consent_model` and `blocking` above were resolved for
+				// whoever primed a page cache; the runtime holds their permissive
+				// side until the browser has re-resolved them (#1125).
+				'consent_model_provisional' => Blocking_Utils::is_consent_decision_provisional(),
+				'affiliate_carry'           => [
+					'home'   => home_url( '/' ),
+					'params' => self::get_affiliate_params(),
+				],
 			]
 		);
 
@@ -304,43 +387,65 @@ class LocalizeData {
 			$data['consent_model'] = Consent_Handler::get_active_consent_model();
 		}
 
+		// Consent_Handler prints the gtag defaults itself (consent-handler.php:259, :385)
+		// straight from Settings, so these three never had a reader on the public bundle.
+		unset( $data['gcm_wait_for_update'], $data['gcm_default_consent'], $data['gcm_region_defaults'] );
+
 		// wp_localize_script() html_entity_decode()s every top-level scalar, so
 		// pre-empt it here - this payload reaches every anonymous visitor.
 		return Sanitize::rich_text_keys_after_decode( $data );
 	}
 
 	/**
-	 * Pieces the frontend needs to render a consent placeholder for an embed the
-	 * DOM guard blocked at runtime.
+	 * Query params kept on internal links, each mapped to the catalog service whose
+	 * parked tracker reads it; the carry stops once that tracker is released.
 	 *
-	 * A server-blocked embed gets its placeholder rendered in PHP, where all of
-	 * this is already in scope. One blocked in the browser has no server-rendered
-	 * wrapper, so the same copy, palette and vendor names have to travel with the
-	 * page. Empty when blocking is off, since nothing can be parked then.
-	 *
-	 * @since 1.4.0
-	 * @return array<string, mixed>
+	 * @since 1.6.1
+	 * @return array<string, string> Param name => catalog service slug.
 	 */
-	private static function get_placeholder_data(): array {
-		if ( ! Blocking_Utils::is_blocking_enabled() ) {
+	public static function get_affiliate_params(): array {
+		// SureCart's tracker reads `aff` from whichever page it is released on.
+		$params = apply_filters( 'surecookie_affiliate_params', defined( 'SURECART_PLUGIN_FILE' ) ? [ 'aff' => 'surecart' ] : [] );
+
+		if ( ! is_array( $params ) ) {
 			return [];
 		}
 
-		return [
-			// Carries the `{service}` token; the frontend substitutes the vendor.
-			// Sanitized here, not in the browser, so the value that crosses into
-			// innerHTML has already been through the same filter the PHP builder
-			// applies at render.
-			'description' => wp_kses_post( Blocker::placeholder_description_template() ),
-			'button'      => Blocker::placeholder_button_text(),
-			'blocked'     => __( 'This content is currently blocked.', 'surecookie' ),
-			/* translators: %s: Service name (e.g., YouTube, Google Maps) */
-			'accept_aria' => __( 'Accept and load %s content', 'surecookie' ),
-			'colors'      => Get::banner_display_colors(),
-			// Service key => vendor label, so a parked element can name who it is
-			// waiting on. The element only carries the key.
-			'labels'      => Get::blocking_service_labels(),
-		];
+		$valid = [];
+		foreach ( $params as $param => $service ) {
+			if ( is_string( $param ) && is_string( $service ) && preg_match( '/^[A-Za-z0-9_-]{1,32}$/', $param ) && preg_match( '/^[a-z0-9-]{1,64}$/', $service ) ) {
+				$valid[ $param ] = $service;
+			}
+		}
+
+		return $valid;
+	}
+
+	/**
+	 * Absolute consent-log endpoint URLs for the frontend.
+	 *
+	 * `create_log_fallback` carries the same route on `/index.php?rest_route=`,
+	 * and is present only where that differs from the canonical URL. Host rules
+	 * protecting `error-log`/`debug-log` match any path ending in `-log`, so
+	 * `/wp-json/.../create-log` is answered before WordPress loads and the write
+	 * is lost with nothing to log it; no such rule matches `/index.php` (#1275).
+	 *
+	 * @since 1.7.0
+	 * @return array<string, string>
+	 */
+	public static function consent_log_endpoints(): array {
+		$endpoints = [];
+		foreach ( self::CONSENT_LOG_ROUTES as $key => $route ) {
+			$endpoints[ $key ] = esc_url_raw( rest_url( $route ) );
+		}
+
+		if ( strpos( $endpoints['create_log'], 'rest_route=' ) === false ) {
+			$endpoints['create_log_fallback'] = esc_url_raw(
+				add_query_arg( 'rest_route', '/' . self::CONSENT_LOG_ROUTES['create_log'], home_url( '/index.php' ) )
+			);
+		}
+
+		return $endpoints;
 	}
 
 	/**
@@ -419,16 +524,48 @@ class LocalizeData {
 		$current_user = wp_get_current_user();
 
 		return [
-			'termsConditionsURL' => Helper::get_marketing_link( 'terms-and-conditions/', 'onboarding_terms_conditions' ),
-			'is_pro_active'      => Helper::is_pro_active(),
-			'is_pro_installed'   => Helper::is_pro_installed(),
-			'adminUrl'           => admin_url(),
-			'website_links'      => self::get_website_links(),
-			'maxScanPages'       => SiteScannerUtils::get_max_scan_pages(),
-			'isCronAvailable'    => (bool) $cron_status,
-			'cronType'           => $cron_status ? $cron_status : 'unavailable',
-			'is_local_site'      => SaasClient::is_local_site(),
-			'websiteLeadDetails' => [
+			'termsConditionsURL'   => Helper::get_marketing_link( 'terms-and-conditions/', 'onboarding_terms_conditions' ),
+			'privacyPolicyURL'     => Helper::get_marketing_link( 'privacy-policy/', 'onboarding_privacy_policy' ),
+			'is_pro_active'        => Helper::is_pro_active(),
+			'is_pro_installed'     => Helper::is_pro_installed(),
+			// The finish screen activates an installed-but-inactive Pro in place,
+			// and the activate route needs the real basename.
+			'pro_plugin_path'      => Helper::get_pro_plugin_path(),
+			'adminUrl'             => admin_url(),
+			'website_links'        => self::get_website_links(),
+			'maxScanPages'         => SiteScannerUtils::get_max_scan_pages(),
+			// The scan step offers the browser walk, and on a host the cloud
+			// scanner cannot reach it is the only scanner on offer. Without these
+			// the step fell back to a hardcoded cap and the server-side kill
+			// switch had no effect at all during onboarding.
+			'assistedScanEnabled'  => AssistedScanUtils::is_enabled(),
+			'assistedMaxScanPages' => AssistedScanUtils::get_max_pages(),
+			'isCronAvailable'      => (bool) $cron_status,
+			'cronType'             => $cron_status ? $cron_status : 'unavailable',
+			'is_local_site'        => SaasClient::is_local_site(),
+			// Pre-selects the scan step's picker. Nothing was selected by default, so
+			// the usual first scan aimed at whatever page was easiest to click while
+			// the home page, which carries most sites' tags, went unscanned. Empty
+			// when the front page is the blog index, which is not a post to select.
+			'homePage'             => self::get_front_page_option(),
+			// The banner step offers the same palette swatches the admin screen
+			// does, and shared/utils/constants.js reads them at module scope.
+			'colorPalettes'        => Get::color_palette_codes(),
+			// Setup state the hub reads before its five queries resolve. Without
+			// these the first paint claims a fully configured site has nothing set
+			// up, for as long as the slowest of them takes. Same semantics as the
+			// REST reads they stand in for, so the answer never changes when the
+			// queries land: each policy helper returns a URL only when published.
+			'bannerEnabledOn'      => (bool) Settings::get( 'banner_enabled' ),
+			// Both halves of Blocking_Utils::is_blocking_enabled(), because the
+			// banner alone holds nothing back.
+			'blockingEnabledOn'    => (bool) Settings::get( 'blocking_enabled' ),
+			'consentLoggingOn'     => (bool) Settings::get( 'consent_logging_enabled' ),
+			'autoScanOn'           => (bool) Settings::get( 'auto_scan_enabled' ),
+			'scannedCookiesOn'     => ! empty( Get::all_scanned_cookies() ),
+			'cookiePolicyOn'       => Get::cookie_policy_page_details()['url'] !== '',
+			'privacyPolicyOn'      => Get::privacy_policy_page_details()['url'] !== '',
+			'websiteLeadDetails'   => [
 				'firstName' => sanitize_text_field( $current_user->first_name ?? '' ),
 				'lastName'  => sanitize_text_field( $current_user->last_name ?? '' ),
 				'email'     => sanitize_email( $current_user->user_email ?? '' ),
@@ -482,6 +619,76 @@ class LocalizeData {
 			$object_name,
 			apply_filters( 'surecookie_onboarding_localize_data', self::get_onboarding_data() )
 		);
+	}
+
+	/**
+	 * The site's front page, shaped like one of the scan picker's options.
+	 *
+	 * @since 1.7.0
+	 * @return array{value: int, label: string, type: string, typeLabel: string}|null Null
+	 *                                        when the front page is the blog index.
+	 */
+	private static function get_front_page_option(): ?array {
+		if ( get_option( 'show_on_front' ) !== 'page' ) {
+			return null;
+		}
+
+		$page_id = absint( get_option( 'page_on_front' ) );
+
+		if ( $page_id <= 0 ) {
+			return null;
+		}
+
+		$page = get_post( $page_id );
+
+		if ( ! $page || $page->post_status !== 'publish' ) {
+			return null;
+		}
+
+		// Same labels the search endpoint sends, so the seeded option groups with the
+		// results and reads like them (get_the_title()'s entities stay literal in this nested blob).
+		$type_object = get_post_type_object( 'page' );
+
+		return [
+			'value'     => $page_id,
+			'label'     => wp_strip_all_tags( $page->post_title ),
+			'type'      => 'page',
+			'typeLabel' => $type_object instanceof \WP_Post_Type ? $type_object->labels->name : __( 'Pages', 'surecookie' ),
+		];
+	}
+
+	/**
+	 * Pieces the frontend needs to render a consent placeholder for an embed the
+	 * DOM guard blocked at runtime.
+	 *
+	 * A server-blocked embed gets its placeholder rendered in PHP, where all of
+	 * this is already in scope. One blocked in the browser has no server-rendered
+	 * wrapper, so the same copy, palette and vendor names have to travel with the
+	 * page. Empty when blocking is off, since nothing can be parked then.
+	 *
+	 * @since 1.4.0
+	 * @return array<string, mixed>
+	 */
+	private static function get_placeholder_data(): array {
+		if ( ! Blocking_Utils::is_blocking_enabled() ) {
+			return [];
+		}
+
+		return [
+			// Carries the `{service}` token; the frontend substitutes the vendor.
+			// Sanitized here, not in the browser, so the value that crosses into
+			// innerHTML has already been through the same filter the PHP builder
+			// applies at render.
+			'description' => wp_kses_post( Blocker::placeholder_description_template() ),
+			'button'      => Blocker::placeholder_button_text(),
+			'blocked'     => __( 'This content is currently blocked.', 'surecookie' ),
+			/* translators: %s: Service name (e.g., YouTube, Google Maps) */
+			'accept_aria' => __( 'Accept and load %s content', 'surecookie' ),
+			'colors'      => Get::banner_display_colors(),
+			// Service key => vendor label, so a parked element can name who it is
+			// waiting on. The element only carries the key.
+			'labels'      => Get::blocking_service_labels(),
+		];
 	}
 
 	/**

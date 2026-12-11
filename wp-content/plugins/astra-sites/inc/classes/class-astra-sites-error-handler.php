@@ -109,8 +109,13 @@ class Astra_Sites_Error_Handler {
 				'message' => __( 'There was an error on your website.', 'astra-sites' ),
 			);
 
-			// Only expose stack trace details when WP_DEBUG is enabled.
-			if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
+			$details = $this->get_safe_details( get_class( $e ), $e->getMessage(), $e->getFile(), $e->getLine() );
+			if ( ! empty( $details ) ) {
+				$error_data['details'] = $details;
+			}
+
+			// The stack trace needs WP_DEBUG and, like the details, manage_options.
+			if ( ! empty( $details ) && defined( 'WP_DEBUG' ) && WP_DEBUG ) {
 				$error_data['stack'] = array(
 					'error-message' => sprintf(
 						'%s: %s',
@@ -127,6 +132,75 @@ class Astra_Sites_Error_Handler {
 		}
 
 		throw $e;
+	}
+
+	/**
+	 * Summary of an error for an administrator, as separate fields.
+	 *
+	 * The class, file and line are safe to include in a failure report. The message is free text
+	 * and may hold paths or credentials, so it is only for the administrator's own screen.
+	 * No trace or arguments.
+	 *
+	 * @since 4.7.14
+	 *
+	 * @param string $type    Error class or label.
+	 * @param string $message Error message.
+	 * @param string $file    File where the error happened.
+	 * @param int    $line    Line where the error happened.
+	 * @return array<string, string|int> Keys type, message, file and line; empty when the current user cannot manage options.
+	 */
+	public function get_safe_details( $type, $message, $file, $line ) {
+		// current_user_can() needs wp_get_current_user(), which loads after the active plugins.
+		if ( ! function_exists( 'wp_get_current_user' ) ) {
+			return array();
+		}
+
+		try {
+			if ( ! current_user_can( 'manage_options' ) ) {
+				return array();
+			}
+		} catch ( Throwable $e ) {
+			return array();
+		}
+
+		return array(
+			// The name of an anonymous class holds a NUL byte followed by an absolute path.
+			'type'    => (string) strtok( (string) $type, "\0" ),
+			'message' => mb_substr( wp_strip_all_tags( (string) $message, true ), 0, 200, 'UTF-8' ),
+			'file'    => self::get_relative_path( (string) $file ),
+			'line'    => (int) $line,
+		);
+	}
+
+	/**
+	 * Path of a file relative to the site, content or plugin folder.
+	 *
+	 * Only a root at the start of the path is removed. A file outside every root is
+	 * reduced to its name, so an absolute path is never returned.
+	 *
+	 * @since 4.7.14
+	 *
+	 * @param string $file Absolute file path.
+	 * @return string
+	 */
+	private static function get_relative_path( $file ) {
+		$file = wp_normalize_path( $file );
+
+		// The site root first, then content and plugin folders that may sit outside it or behind a symlink.
+		$roots = array( ABSPATH, realpath( ABSPATH ), WP_CONTENT_DIR, realpath( WP_CONTENT_DIR ), WP_PLUGIN_DIR, realpath( WP_PLUGIN_DIR ) );
+		foreach ( $roots as $root ) {
+			if ( ! is_string( $root ) || '' === $root ) {
+				continue;
+			}
+
+			// Letter case is ignored for Windows hosts.
+			$root = trailingslashit( wp_normalize_path( $root ) );
+			if ( 0 === stripos( $file, $root ) ) {
+				return substr( $file, strlen( $root ) );
+			}
+		}
+
+		return wp_basename( $file );
 	}
 
 	/**

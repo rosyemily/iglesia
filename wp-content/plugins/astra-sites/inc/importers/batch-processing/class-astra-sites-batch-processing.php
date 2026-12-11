@@ -139,7 +139,8 @@ if ( ! class_exists( 'Astra_Sites_Batch_Processing' ) ) :
 
 			$this->includes();
 
-			$wxr_id = get_site_option( 'astra_sites_imported_wxr_id', 0 );
+			// get_option, not get_site_option: every writer uses update_option, so on multisite a site_option read returns 0 and this cleanup never runs.
+			$wxr_id = get_option( 'astra_sites_imported_wxr_id', 0 );
 			if ( $wxr_id ) {
 				wp_delete_attachment( $wxr_id, true );
 				Astra_Sites_Importer_Log::add( 'Deleted Temporary WXR file ' . $wxr_id );
@@ -288,7 +289,7 @@ if ( ! class_exists( 'Astra_Sites_Batch_Processing' ) ) :
 			check_ajax_referer( 'astra-sites', '_ajax_nonce' );
 
 			if ( ! current_user_can( 'manage_options' ) ) {
-				wp_send_json_error( 'You are not allowed to perform this action', 'astra-sites' );
+				wp_send_json_error( __( 'You are not allowed to perform this action', 'astra-sites' ) );
 			}
 			Astra_Sites_Batch_Processing_Importer::get_instance()->import_all_categories();
 			wp_send_json_success();
@@ -304,7 +305,7 @@ if ( ! class_exists( 'Astra_Sites_Batch_Processing' ) ) :
 			check_ajax_referer( 'astra-sites', '_ajax_nonce' );
 
 			if ( ! current_user_can( 'manage_options' ) ) {
-				wp_send_json_error( 'You are not allowed to perform this action', 'astra-sites' );
+				wp_send_json_error( __( 'You are not allowed to perform this action', 'astra-sites' ) );
 			}
 
 			Astra_Sites_Batch_Processing_Importer::get_instance()->import_all_categories_and_tags();
@@ -321,7 +322,7 @@ if ( ! class_exists( 'Astra_Sites_Batch_Processing' ) ) :
 			check_ajax_referer( 'astra-sites', '_ajax_nonce' );
 
 			if ( ! current_user_can( 'manage_options' ) ) {
-				wp_send_json_error( 'You are not allowed to perform this action', 'astra-sites' );
+				wp_send_json_error( __( 'You are not allowed to perform this action', 'astra-sites' ) );
 			}
 			Astra_Sites_Batch_Processing_Importer::get_instance()->import_block_categories();
 			wp_send_json_success();
@@ -337,7 +338,7 @@ if ( ! class_exists( 'Astra_Sites_Batch_Processing' ) ) :
 			check_ajax_referer( 'astra-sites', '_ajax_nonce' );
 
 			if ( ! current_user_can( 'manage_options' ) ) {
-				wp_send_json_error( 'You are not allowed to perform this action', 'astra-sites' );
+				wp_send_json_error( __( 'You are not allowed to perform this action', 'astra-sites' ) );
 			}
 			Astra_Sites_Batch_Processing_Importer::get_instance()->import_page_builders();
 			wp_send_json_success();
@@ -351,8 +352,9 @@ if ( ! class_exists( 'Astra_Sites_Batch_Processing' ) ) :
 		 */
 		public function import_blocks() {
 			check_ajax_referer( 'astra-sites', '_ajax_nonce' );
-			if ( ! current_user_can( 'edit_posts' ) ) {
-				wp_send_json_error();
+			// Block library sync is an admin action; lower roles must not trigger it.
+			if ( ! current_user_can( 'manage_options' ) ) {
+				wp_send_json_error( __( 'You are not allowed to perform this action', 'astra-sites' ) );
 			}
 			$page_no = isset( $_POST['page_no'] ) ? absint( $_POST['page_no'] ) : '';
 			if ( $page_no ) {
@@ -371,8 +373,9 @@ if ( ! class_exists( 'Astra_Sites_Batch_Processing' ) ) :
 		 */
 		public function import_sites() {
 			check_ajax_referer( 'astra-sites', '_ajax_nonce' );
-			if ( ! current_user_can( 'edit_posts' ) ) {
-				wp_send_json_error();
+			// Template library sync is an admin action; lower roles must not trigger it.
+			if ( ! current_user_can( 'manage_options' ) ) {
+				wp_send_json_error( __( 'You are not allowed to perform this action', 'astra-sites' ) );
 			}
 			$page_no = isset( $_POST['page_no'] ) ? absint( $_POST['page_no'] ) : '';
 			if ( $page_no ) {
@@ -405,7 +408,7 @@ if ( ! class_exists( 'Astra_Sites_Batch_Processing' ) ) :
 			check_ajax_referer( 'astra-sites', '_ajax_nonce' );
 
 			if ( ! current_user_can( 'manage_options' ) ) {
-				wp_send_json_error( 'You are not allowed to perform this action', 'astra-sites' );
+				wp_send_json_error( __( 'You are not allowed to perform this action', 'astra-sites' ) );
 			}
 			// Get count.
 			$total_requests = $this->get_total_requests();
@@ -436,7 +439,7 @@ if ( ! class_exists( 'Astra_Sites_Batch_Processing' ) ) :
 			check_ajax_referer( 'astra-sites', '_ajax_nonce' );
 
 			if ( ! current_user_can( 'manage_options' ) ) {
-				wp_send_json_error( 'You are not allowed to perform this action', 'astra-sites' );
+				wp_send_json_error( __( 'You are not allowed to perform this action', 'astra-sites' ) );
 			}
 			// Get count.
 			$total_requests = $this->get_total_blocks_requests();

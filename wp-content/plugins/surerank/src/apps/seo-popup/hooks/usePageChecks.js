@@ -27,6 +27,7 @@ import { STORE_NAME } from '@Store/constants';
 import replacement from '@Functions/replacement';
 import { flat } from '@Functions/variables';
 import { getEditorData } from '@SeoPopup/modal';
+import { pageCheckUrl } from '@SeoPopup/modal/permalink';
 import { isPageBuilderActive } from '../components/page-seo-checks/analyzer/utils/page-builder';
 import { calculateCheckStatus } from '@SeoPopup/utils/calculate-check-status';
 import { ENABLE_PAGE_LEVEL_SEO } from '@/global/constants';
@@ -103,7 +104,7 @@ const usePageChecks = () => {
 		async ( snapshot, seoMeta, title, description, canonical ) => {
 			if ( surerank_seo_popup?.is_taxonomy === '1' ) {
 				return setPageSeoCheck( 'page', [
-					checkUrlLength( snapshot.permalink ),
+					checkUrlLength( pageCheckUrl( snapshot ) ),
 					checkSeoTitle( title ),
 					checkSeoDescription( description ),
 					checkCanonicalUrl( canonical ),
@@ -114,7 +115,7 @@ const usePageChecks = () => {
 				await checkImageAlt( doc ),
 				await checkMediaPresence( doc ),
 				checkLinkPresence( doc ),
-				checkUrlLength( snapshot.permalink ),
+				checkUrlLength( pageCheckUrl( snapshot ) ),
 				checkSeoTitle( title ),
 				checkSeoDescription( description ),
 				checkOpenGraphTags(),
@@ -128,7 +129,8 @@ const usePageChecks = () => {
 					doc,
 					variables?.post?.ID?.value || 0,
 					undefined,
-					setPageSeoCheck
+					setPageSeoCheck,
+					pageCheckUrl( snapshot )
 				);
 
 				// Filter out falsy values and add broken links check

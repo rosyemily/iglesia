@@ -30,7 +30,8 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Handles this related REST API endpoints.
  */
 class ConsentLogs extends Base {
-	use GetInstance, IpManager;
+	use GetInstance;
+	use IpManager;
 
 	/**
 	 * Route Get Logs
@@ -63,9 +64,13 @@ class ConsentLogs extends Base {
 	protected const UNIQUE_COUNTRIES = '/consent-logs/unique-countries';
 
 	/**
-	 * Delete a log
+	 * Delete a log. The path must not end in `-log`: host rules protecting
+	 * error-log/debug-log match that suffix and answer before WordPress loads.
+	 * Unlike create-log, which is pinned by cached visitor HTML and so carries a
+	 * `?rest_route=` fallback instead, this route ships with the admin bundle and
+	 * could simply move (#1275).
 	 */
-	protected const DELETE_LOG = '/consent-logs/delete-log';
+	protected const DELETE_LOG = '/consent-logs/delete';
 
 	/**
 	 * Delete all log
@@ -505,11 +510,12 @@ class ConsentLogs extends Base {
 					'logs'  => array_map(
 						static function ( $log ) {
 							$log['country']      = $log['country'] ?? '';
+							$log['region']       = $log['region'] ?? '';
 							$log['is_forwarded'] = (int) ( $log['is_forwarded'] ?? 0 );
 							$log['origin_site']  = Sanitize::text( $log['origin_site'] ?? '' );
 							$forwarded_to        = json_decode( (string) ( $log['forwarded_to'] ?? '' ), true );
 							$log['forwarded_to'] = is_array( $forwarded_to ) ? array_map( 'esc_url_raw', array_values( array_filter( $forwarded_to, 'is_string' ) ) ) : [];
-							unset( $log['session_id'] );
+							unset( $log['session_id'], $log['origin_blog_id'], $log['forwarded_blog_ids'] );
 							return $log;
 						},
 						$logs
@@ -613,6 +619,11 @@ class ConsentLogs extends Base {
 			return;
 		}
 
+		// An all-granted payload is what a manual Save Preferences sends when the
+		// visitor switches every category on, which is the one 'accepted' claim
+		// the gate below must not read as forged.
+		$granted_every_category = self::grants_every_category( $preferences );
+
 		$preferences = wp_json_encode( $preferences );
 
 		if ( ! is_string( $preferences ) || $preferences === '' ) {
@@ -643,10 +654,15 @@ class ConsentLogs extends Base {
 			$action_type = 'partially_accepted';
 		}
 
+		// Under opt-out (CCPA), 'accepted' records the visitor accepting the
+		// defaults; the Accept All gate below protects the opt-in button only,
+		// and applying it here silently dropped every CCPA acceptance log.
+		$consent_model = (string) apply_filters( 'surecookie_active_consent_model', (string) Settings::get( 'consent_model' ) );
+
 		// Reject an 'accepted' log when Accept All is disabled for this site or region.
 		// The filter lets Pro apply per-region stricter-wins (global AND region); the
 		// default value is the global setting alone.
-		if ( $action_type === 'accepted' ) {
+		if ( $action_type === 'accepted' && $consent_model !== 'opt-out' && ! $granted_every_category ) {
 			$accept_all_allowed = (bool) Settings::get( 'accept_all_enabled' );
 			/**
 			 * Filter whether the Accept All action is permitted for the current request.
@@ -675,22 +691,28 @@ class ConsentLogs extends Base {
 			}
 		}
 
-		// Get country name from raw IP for geolocation accuracy, then anonymize before storage.
-		$country    = self::get_country_name_from_ip( $raw_ip );
-		$ip_address = self::anonymize_ip( $raw_ip );
+		// Single owner of whether an IP is recorded at all, and of the geolocation
+		// call that resolves the country and region; see
+		// `surecookie_skip_consent_logs_ips`. Region is derived from the same
+		// address, so resolving it separately would leak a lookup past the gate.
+		$origin     = self::consent_log_origin( $raw_ip );
+		$ip_address = $origin['ip'];
+		$country    = $origin['country'];
+		$region     = $origin['region'];
 
 		// Record which geo preset governed this consent, resolved server-side by
 		// Pro's geo module (empty on the free / no-geo path). Kept out of the
 		// client POST so the proof-of-consent record can't be spoofed.
 		$geo_preset_id = (string) apply_filters( 'surecookie_active_geo_preset_id', '' );
 
-		$result = DBConsentLog::upsert( $ip_address, $user_id, $session_id, $preferences, $action_type, $country, null, $geo_preset_id );
+		$stored = false;
+		$result = DBConsentLog::upsert( $ip_address, $user_id, $session_id, $preferences, $action_type, $country, null, $geo_preset_id, false, null, $region, $stored );
 
 		if ( $result ) {
 			// Gather consent log counts for analytics. A same-second duplicate
 			// resolves to the existing row without writing, so counting it would
 			// drift the total away from the table it is meant to describe.
-			if ( DBConsentLog::last_upsert_stored() ) {
+			if ( $stored ) {
 				$existing_count = Settings::get( 'total_logs' );
 				$new_count      = $existing_count + 1;
 				Settings::update( 'total_logs', $new_count );
@@ -710,6 +732,36 @@ class ConsentLogs extends Base {
 				'message' => __( 'Failed to save consent.', 'surecookie' ),
 			]
 		);
+	}
+
+	/**
+	 * Does this payload grant every category the site has configured?
+	 *
+	 * Measured against the site's own list, not the keys the caller chose to
+	 * send: the route is unauthenticated, and every CTA handler writes an entry
+	 * per configured id, so a payload naming fewer cannot be a manual all-on
+	 * save. Strict `true` because PHP reads the string "false" as granted.
+	 *
+	 * @since 1.8.0
+	 * @param array<string, mixed> $preferences Decoded preferences payload.
+	 * @return bool
+	 */
+	private static function grants_every_category( array $preferences ): bool {
+		$categories = Settings::get( 'cookie_categories' );
+
+		if ( ! is_array( $categories ) || $categories === [] ) {
+			return false;
+		}
+
+		foreach ( $categories as $key => $category ) {
+			$id = is_array( $category ) && ! empty( $category['id'] ) ? $category['id'] : $key;
+
+			if ( ( $preferences[ $id ] ?? null ) !== true ) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -758,6 +810,7 @@ class ConsentLogs extends Base {
 					'ip_address'    => Sanitize::text( $entry['ip_address'] ?? '' ),
 					'timestamp'     => Sanitize::text( $entry['timestamp'] ?? '' ),
 					'country'       => Sanitize::text( $entry['country'] ?? '' ),
+					'region'        => Sanitize::text( $entry['region'] ?? '' ),
 					'action'        => Sanitize::text( $entry['action'] ?? '' ),
 					'preferences'   => is_array( $preferences ) ? $preferences : [],
 					'session_id'    => Sanitize::text( $entry['session_id'] ?? '' ),
@@ -896,7 +949,7 @@ class ConsentLogs extends Base {
 		// Pre-fetch origin rows that were forwarded to partner subsites so the
 		// cascade hook can erase forwarded copies *after* the local wipe succeeds.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQLPlaceholders.UnsupportedPlaceholder, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- One-shot admin delete; %i is a valid WP 6.2+ identifier placeholder.
-		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, session_id, forwarded_to, is_forwarded FROM %i WHERE is_forwarded = 0 AND forwarded_to IS NOT NULL AND forwarded_to != %s AND forwarded_to != %s', $table, '', '[]' ), ARRAY_A );
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, session_id, forwarded_to, forwarded_blog_ids, is_forwarded FROM %i WHERE is_forwarded = 0 AND forwarded_to IS NOT NULL AND forwarded_to != %s AND forwarded_to != %s', $table, '', '[]' ), ARRAY_A );
 
 		$ids  = [];
 		$logs = [];
@@ -934,6 +987,16 @@ class ConsentLogs extends Base {
 	}
 
 	/**
+	 * Today's rejected-token count, for Site Health to report.
+	 *
+	 * @since 1.7.0
+	 * @return int
+	 */
+	public static function get_token_rejection_count(): int {
+		return (int) get_transient( self::token_rejection_key() );
+	}
+
+	/**
 	 * Enforce same-origin when Referer or Origin headers are present.
 	 *
 	 * With neither header present this passes - the token gates in the
@@ -968,7 +1031,11 @@ class ConsentLogs extends Base {
 			return true;
 		}
 
-		$site_url  = get_site_url();
+		// The public Site Address, never the WordPress Address: `rest_url()`
+		// builds every endpoint from `home_url()`, so that is the origin the
+		// browser actually sends. Reading `siteurl` here refused the site's own
+		// frontend wherever the two differ, even by a `www` (#1348).
+		$site_url  = home_url();
 		$site_host = wp_parse_url( $site_url, PHP_URL_HOST );
 		$site_port = wp_parse_url( $site_url, PHP_URL_PORT );
 		$site_ssl  = wp_parse_url( $site_url, PHP_URL_SCHEME );
@@ -1012,7 +1079,7 @@ class ConsentLogs extends Base {
 	 * @return void
 	 */
 	private static function record_token_rejection(): void {
-		$key   = 'surecookie_token_rejections_' . gmdate( 'Ymd' );
+		$key   = self::token_rejection_key();
 		$count = (int) get_transient( $key );
 
 		if ( $count >= self::TOKEN_REJECTION_COUNTER_CAP ) {
@@ -1020,6 +1087,16 @@ class ConsentLogs extends Base {
 		}
 
 		set_transient( $key, $count + 1, 2 * DAY_IN_SECONDS );
+	}
+
+	/**
+	 * Transient key for the current UTC day's rejection counter.
+	 *
+	 * @since 1.7.0
+	 * @return string
+	 */
+	private static function token_rejection_key(): string {
+		return 'surecookie_token_rejections_' . gmdate( 'Ymd' );
 	}
 
 	/**

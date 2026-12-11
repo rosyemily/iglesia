@@ -12,6 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+use SureDonation\Inc\Onboarding;
 use SureDonation\Inc\Payments\Payment_Helper;
 use SureDonation\Inc\Traits\Get_Instance;
 use WP_Error;
@@ -41,6 +42,14 @@ class Stripe_Settings {
 	 * @since 1.4.0
 	 */
 	private const WEBHOOK_SYNC_OPTION = 'suredonation_stripe_webhook_events_synced';
+
+	/**
+	 * Throttle for re-reading accounts believed unable to charge.
+	 *
+	 * @var string
+	 * @since 1.5.1
+	 */
+	private const CAPABILITY_REFRESH_TRANSIENT = 'suredonation_stripe_capability_refreshed';
 
 	/**
 	 * Transient that backs off retries after a failed sync.
@@ -99,6 +108,18 @@ class Stripe_Settings {
 				'methods'             => WP_REST_Server::READABLE,
 				'callback'            => [ $this, 'get_connect_url' ],
 				'permission_callback' => [ $this, 'check_permissions' ],
+				'args'                => [
+					// Where the OAuth callback returns the admin. Empty keeps the
+					// settings screen; 'onboarding' returns to the wizard and
+					// 'onboarding_popup' to the wizard's self-closing popup page.
+					'return_to' => [
+						'type'              => 'string',
+						'required'          => false,
+						'default'           => '',
+						'enum'              => [ '', 'onboarding', 'onboarding_popup' ],
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+				],
 			]
 		);
 
@@ -223,6 +244,10 @@ class Stripe_Settings {
 	public function get_settings( $request ) {
 		unset( $request ); // Unused parameter.
 
+		// Give a blocked account a chance to report that it is fixed before the
+		// screen renders a warning about it.
+		$this->maybe_refresh_blocked_accounts();
+
 		$stripe_settings = Stripe_Helper::get_all_stripe_settings();
 		$global_settings = Payment_Helper::get_all_payment_settings();
 
@@ -290,7 +315,14 @@ class Stripe_Settings {
 			$global_settings = Payment_Helper::get_all_payment_settings();
 
 			if ( isset( $settings['currency'] ) ) {
-				$global_settings['currency'] = sanitize_text_field( $settings['currency'] );
+				// Same allow-list as the general settings endpoint (inc/api/settings-api.php).
+				// The stored code selects the display symbol and decimal places for every
+				// amount the site prints, so an unknown value renders money wrongly
+				// everywhere; the two writers of one setting must agree on what it accepts.
+				$currency = strtoupper( sanitize_text_field( $settings['currency'] ) );
+				if ( in_array( $currency, array_keys( Payment_Helper::get_all_currencies_data() ), true ) ) {
+					$global_settings['currency'] = $currency;
+				}
 				unset( $settings['currency'] );
 			}
 
@@ -412,9 +444,26 @@ class Stripe_Settings {
 	 * @since 0.0.1
 	 */
 	public function get_connect_url( $request ) {
-		unset( $request ); // Unused parameter.
+		$return_to = $request instanceof WP_REST_Request ? $request->get_param( 'return_to' ) : '';
+		$return_to = is_string( $return_to ) ? $return_to : '';
 
-		$connect_url = Stripe_Helper::get_stripe_connect_url();
+		/**
+		 * Fires when an admin starts connecting a payment gateway.
+		 *
+		 * Runs on the Connect click, before the gateway's own flow opens, so
+		 * comparing it with the gateway's connected state separates admins who
+		 * never clicked from admins who left the gateway's flow unfinished.
+		 *
+		 * @since 1.7.5
+		 *
+		 * @param string $gateway   Gateway slug: 'stripe' or 'paypal'.
+		 * @param string $return_to Where the flow returns: '' for the settings
+		 *                          screen, 'onboarding' or 'onboarding_popup'
+		 *                          for the setup wizard.
+		 */
+		do_action( 'suredonation_gateway_connect_started', 'stripe', $return_to );
+
+		$connect_url = Stripe_Helper::get_stripe_connect_url( $return_to );
 
 		return new WP_REST_Response(
 			[
@@ -762,38 +811,183 @@ class Stripe_Settings {
 	 * @since 0.0.1
 	 */
 	public function get_account_name( $account_id = null ) {
+		return $this->extract_account_name( $this->fetch_account( $account_id ) );
+	}
+
+	/**
+	 * Fetch a connected account object from Stripe.
+	 *
+	 * One `GET accounts/{id}` shared by everything that needs it. The response
+	 * carries the account's name *and* its `capabilities`, `charges_enabled` and
+	 * `requirements` — the plugin read the name and discarded the rest, which is
+	 * why an account Stripe would not let charge cards still reported
+	 * "Connected" while donors met an empty card box (support ticket 1517124).
+	 *
+	 * @param string|null $account_id Optional account id; the default account is used when empty.
+	 * @param string      $mode       Optional payment mode ('test' or 'live'); the current mode when empty.
+	 * @return array<string, mixed> Account object, or [] on any failure.
+	 * @since 1.5.1
+	 */
+	private function fetch_account( $account_id = null, $mode = '' ) {
 		if ( empty( $account_id ) ) {
 			$account_id = Stripe_Helper::get_default_account_id();
 		}
 
 		if ( empty( $account_id ) || ! is_string( $account_id ) ) {
-			return '';
+			return [];
 		}
 
-		// Call Stripe API to get account information (using this account's key).
-		$api_response = Stripe_Helper::stripe_api_request( 'accounts/' . $account_id, 'GET', [], [ 'account_id' => $account_id ] );
+		$api_response = Stripe_Helper::stripe_api_request(
+			'accounts/' . $account_id,
+			'GET',
+			[],
+			array_filter(
+				[
+					'account_id' => $account_id,
+					'mode'       => $mode,
+				]
+			)
+		);
 
-		// Check for API error.
-		if ( is_wp_error( $api_response ) ) {
-			return '';
+		if ( is_wp_error( $api_response ) || ! is_array( $api_response ) ) {
+			return [];
 		}
 
 		// API response is the account object directly, not wrapped in 'data'.
-		$get_data = is_array( $api_response ) ? $api_response : [];
+		return $api_response;
+	}
+
+	/**
+	 * Pull a display name out of a Stripe account object.
+	 *
+	 * @param array<string, mixed> $account Stripe account object.
+	 * @return string Account name, or '' when the account carries none.
+	 * @since 1.5.1
+	 */
+	private function extract_account_name( $account ) {
+		if ( ! is_array( $account ) ) {
+			return '';
+		}
 
 		// Return business name or display name.
-		$business_profile = isset( $get_data['business_profile'] ) && is_array( $get_data['business_profile'] ) ? $get_data['business_profile'] : [];
+		$business_profile = isset( $account['business_profile'] ) && is_array( $account['business_profile'] ) ? $account['business_profile'] : [];
 		if ( isset( $business_profile['name'] ) && is_string( $business_profile['name'] ) ) {
 			return sanitize_text_field( $business_profile['name'] );
 		}
 
-		$settings  = isset( $get_data['settings'] ) && is_array( $get_data['settings'] ) ? $get_data['settings'] : [];
+		$settings  = isset( $account['settings'] ) && is_array( $account['settings'] ) ? $account['settings'] : [];
 		$dashboard = isset( $settings['dashboard'] ) && is_array( $settings['dashboard'] ) ? $settings['dashboard'] : [];
 		if ( isset( $dashboard['display_name'] ) && is_string( $dashboard['display_name'] ) ) {
 			return sanitize_text_field( $dashboard['display_name'] );
 		}
 
 		return '';
+	}
+
+	/**
+	 * Record what Stripe says about an account, per mode, at connect time.
+	 *
+	 * Per mode because Stripe's test and live worlds are separate: a test-mode
+	 * read reports `card_payments: active` on an account whose live side is
+	 * restricted, so checking only the mode the admin happens to be in would
+	 * clear exactly the accounts this exists to catch. One call per mode we hold
+	 * a key for — the same shape as webhook provisioning, which already walks
+	 * both modes on connect.
+	 *
+	 * Returns the account name as a by-product so the caller does not pay for a
+	 * second fetch just to read it.
+	 *
+	 * @param string $account_id Connected account id.
+	 * @return string Account name from whichever mode reported one, or ''.
+	 * @since 1.5.1
+	 */
+	private function capture_account_state( $account_id ) {
+		$fields = [];
+		$name   = '';
+
+		foreach ( [ 'live', 'test' ] as $mode ) {
+			if ( '' === Stripe_Helper::get_stripe_secret_key( $mode, $account_id ) ) {
+				continue;
+			}
+
+			$account = $this->fetch_account( $account_id, $mode );
+
+			// A failed fetch stores nothing rather than a wrong "all clear" —
+			// every consumer treats absent state as unknown and stays quiet.
+			if ( empty( $account ) ) {
+				continue;
+			}
+
+			$fields[ "{$mode}_account_state" ] = Stripe_Helper::extract_account_state( $account );
+
+			if ( '' === $name ) {
+				$name = $this->extract_account_name( $account );
+			}
+		}
+
+		if ( ! empty( $fields ) ) {
+			Stripe_Helper::update_account_fields( $account_id, $fields );
+		}
+
+		return $name;
+	}
+
+	/**
+	 * Re-read the accounts we currently believe cannot charge.
+	 *
+	 * `account.updated` is what normally clears a block, but it is the only
+	 * thing that does, and a webhook can be deleted at Stripe, fail delivery, or
+	 * never have been provisioned. The stored state would then stay blocked for
+	 * good and keep the card form hidden on an account Stripe has already fixed
+	 * — a stale flag suppressing a working gateway, which is the one outcome
+	 * this feature is supposed to rule out. So the settings screen re-reads
+	 * before it renders a warning: the admin who just fixed the account lands
+	 * here, and it costs a call only while something is actually wrong.
+	 *
+	 * Deliberately one-directional: a call is spent trying to CLEAR a block,
+	 * never to discover one. An account we think is healthy is left alone, so a
+	 * silent webhook can only ever fail towards showing the gateway.
+	 *
+	 * @return void
+	 * @since 1.5.1
+	 */
+	private function maybe_refresh_blocked_accounts() {
+		if ( get_transient( self::CAPABILITY_REFRESH_TRANSIENT ) ) {
+			return;
+		}
+
+		$mode    = Payment_Helper::get_payment_mode();
+		$blocked = [];
+
+		foreach ( array_keys( Stripe_Helper::get_all_accounts() ) as $account_id ) {
+			if ( Stripe_Helper::is_card_capability_blocked( (string) $account_id, $mode ) ) {
+				$blocked[] = (string) $account_id;
+			}
+		}
+
+		if ( empty( $blocked ) ) {
+			return;
+		}
+
+		// Only held once there is work to do, so a healthy site never carries a
+		// throttle that would delay the first real check.
+		set_transient( self::CAPABILITY_REFRESH_TRANSIENT, true, 5 * MINUTE_IN_SECONDS );
+
+		foreach ( $blocked as $account_id ) {
+			$account = $this->fetch_account( $account_id, $mode );
+
+			// A failed read leaves the stored state alone: it is the last thing
+			// Stripe actually told us, and replacing it with a guess in either
+			// direction would be worse than keeping it.
+			if ( empty( $account ) ) {
+				continue;
+			}
+
+			Stripe_Helper::update_account_fields(
+				$account_id,
+				[ "{$mode}_account_state" => Stripe_Helper::extract_account_state( $account ) ]
+			);
+		}
 	}
 
 	/**
@@ -834,6 +1028,10 @@ class Stripe_Settings {
 			'payment_intent.succeeded',
 			'payment_intent.payment_failed',
 			'payment_intent.canceled',
+			// Capability status is not fixed at connect: Stripe can restrict an
+			// account at any time. Without this the connect-time snapshot goes
+			// stale and the settings warning quietly stops being true.
+			'account.updated',
 		];
 
 		/**
@@ -1176,17 +1374,58 @@ class Stripe_Settings {
 		}
 
 		// No response or error, redirect with generic error.
-		$redirect_url  = add_query_arg(
+		$redirect_url = $this->get_callback_redirect_url(
 			[
-				'page'  => 'suredonation',
 				'error' => rawurlencode( __( 'OAuth callback missing response data.', 'suredonation' ) ),
-			],
-			admin_url( 'admin.php' )
+			]
 		);
-		$redirect_url .= '#/settings?tab=payments&subpage=stripe';
+		delete_transient( Stripe_Helper::CONNECT_RETURN_TRANSIENT . get_current_user_id() );
 
 		wp_safe_redirect( $redirect_url );
 		exit;
+	}
+
+	/**
+	 * Where to send the admin after the Stripe OAuth callback.
+	 *
+	 * The Stripe settings screen by default — the exact URLs used before
+	 * this method existed — or the onboarding wizard's payment step when
+	 * the connect URL was minted for onboarding
+	 * (`Stripe_Helper::CONNECT_RETURN_TRANSIENT`).
+	 *
+	 * Both onboarding targets carry the message as `stripe_error`: `error`
+	 * is in wp_removable_query_args(), so core strips it from the address
+	 * bar before the wizard's script can read it.
+	 *
+	 * @param array<string, int|string> $query_args Query args to append (e.g. `connected` or `error`).
+	 * @return string Redirect URL.
+	 * @since 1.7.2
+	 */
+	private function get_callback_redirect_url( array $query_args ) {
+		$return_to = get_transient( Stripe_Helper::CONNECT_RETURN_TRANSIENT . get_current_user_id() );
+
+		if ( 'onboarding' === $return_to || 'onboarding_popup' === $return_to ) {
+			if ( isset( $query_args['error'] ) ) {
+				$query_args['stripe_error'] = $query_args['error'];
+				unset( $query_args['error'] );
+			}
+
+			// The popup lands on the wizard's self-closing page, which tells
+			// the wizard tab the result and closes itself.
+			if ( 'onboarding_popup' === $return_to ) {
+				return add_query_arg(
+					array_merge( [ 'sd_connect_popup' => 'stripe' ], $query_args ),
+					admin_url( 'admin.php?page=' . Onboarding::PAGE_SLUG )
+				);
+			}
+
+			return add_query_arg( $query_args, admin_url( 'admin.php?page=' . Onboarding::PAGE_SLUG ) ) . '#/payment';
+		}
+
+		return add_query_arg(
+			array_merge( [ 'page' => 'suredonation' ], $query_args ),
+			admin_url( 'admin.php' )
+		) . '#/settings?tab=payments&subpage=stripe';
 	}
 
 	/**
@@ -1245,8 +1484,9 @@ class Stripe_Settings {
 			]
 		);
 
-		// Fetch and store the account name/label from Stripe.
-		$account_name = $this->get_account_name( $account_id );
+		// Fetch and store the account name/label plus what Stripe says about the
+		// account's ability to charge, in one pass per mode.
+		$account_name = $this->capture_account_state( $account_id );
 		if ( ! empty( $account_name ) && is_string( $account_name ) ) {
 			Stripe_Helper::update_account_fields( $account_id, [ 'label' => $account_name ] );
 		}
@@ -1257,8 +1497,11 @@ class Stripe_Settings {
 		// Create webhooks for both live and test mode on this account.
 		$this->setup_stripe_webhooks( $account_id );
 
-		// Redirect to SureDonation payments settings.
-		wp_safe_redirect( admin_url( 'admin.php?page=suredonation&connected=1#/settings?tab=payments&subpage=stripe' ) );
+		// Redirect to SureDonation payments settings (or back to onboarding).
+		$redirect_url = $this->get_callback_redirect_url( [ 'connected' => 1 ] );
+		delete_transient( Stripe_Helper::CONNECT_RETURN_TRANSIENT . get_current_user_id() );
+
+		wp_safe_redirect( $redirect_url );
 		exit;
 	}
 
@@ -1302,14 +1545,8 @@ class Stripe_Settings {
 		delete_transient( 'suredonation_stripe_connect_nonce_' . get_current_user_id() );
 
 		// Redirect with error.
-		$redirect_url  = add_query_arg(
-			[
-				'page'  => 'suredonation',
-				'error' => rawurlencode( $error_message ),
-			],
-			admin_url( 'admin.php' )
-		);
-		$redirect_url .= '#/settings?tab=payments&subpage=stripe';
+		$redirect_url = $this->get_callback_redirect_url( [ 'error' => rawurlencode( $error_message ) ] );
+		delete_transient( Stripe_Helper::CONNECT_RETURN_TRANSIENT . get_current_user_id() );
 
 		wp_safe_redirect( $redirect_url );
 		exit;

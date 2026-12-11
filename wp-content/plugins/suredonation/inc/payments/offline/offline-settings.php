@@ -7,6 +7,7 @@
 
 namespace SureDonation\Inc\Payments\Offline;
 
+use SureDonation\Inc\Helper;
 use SureDonation\Inc\Payments\Payment_Helper;
 use SureDonation\Inc\Traits\Get_Instance;
 use WP_REST_Request;
@@ -69,7 +70,7 @@ class Offline_Settings {
 					],
 					'instructions' => [
 						'type'              => 'string',
-						'sanitize_callback' => 'wp_kses_post',
+						'sanitize_callback' => [ Helper::class, 'kses_post_svg_safe' ],
 					],
 				],
 			]
@@ -124,7 +125,7 @@ class Offline_Settings {
 
 		if ( isset( $params['instructions'] ) ) {
 			$instructions             = is_string( $params['instructions'] ) ? $params['instructions'] : '';
-			$settings['instructions'] = wp_kses_post( $instructions );
+			$settings['instructions'] = Helper::kses_post_svg_safe( $instructions );
 		}
 
 		$updated = Payment_Helper::update_gateway_settings( 'offline', $settings );

@@ -224,7 +224,10 @@ class Intelligent_Starter_Templates_Loader {
 
 		$data = Astra_Sites::get_instance()->get_local_vars();
 
-		wp_localize_script( 'jquery', 'astraSitesVars', $data );
+		// Not wp_localize_script(): the payload includes the whole template catalog and a
+		// single multi-megabyte line trips mod_substitute's SubstituteMaxLineLength on
+		// Apache/LiteSpeed hosts, which then serve a 404 for this page.
+		astra_sites_localize_script_multiline( 'jquery', 'astraSitesVars', $data );
 
 		$file = INTELLIGENT_TEMPLATES_DIR . 'assets/dist/onboarding/main.asset.php';
 		if ( ! file_exists( $file ) ) {
@@ -322,12 +325,24 @@ class Intelligent_Starter_Templates_Loader {
 			'isBeaverBuilderDisabled'=> get_option( 'st-beaver-builder-flag' ) || ! self::is_legacy_beaver_builder_enabled(),
 			'analytics' => get_site_option( 'astra_sites_usage_optin', false ),
 			'phpVersion' => PHP_VERSION,
+			'wpVersion' => get_bloginfo( 'version' ),
 			'reportError' => $this->should_report_error(),
 			'bsfUsageTracking' => get_site_option( 'astra_sites_usage_optin', 'no' ) === 'yes',
 			'showOtherBuilders' => get_option( 'st-elementor-builder-flag', false ) || ( self::is_legacy_beaver_builder_enabled() && get_option( 'st-beaver-builder-flag', false ) ),
 			'isMultisite' => is_multisite(),
 			'canInstallPlugins' => current_user_can( 'install_plugins' ),
 			'canActivatePlugins' => current_user_can( 'activate_plugins' ),
+			/**
+			 * Filter to lock the onboarding flow to a deep linked template.
+			 *
+			 * When enabled, the `template_id` URL parameter persists across reloads and the
+			 * back / change template controls stay hidden until the features step, locking
+			 * the user to the deep linked template.
+			 *
+			 * @since 4.7.6
+			 * @param bool $lock_deep_linked_template Whether to lock the flow to the deep linked template. Default false.
+			 */
+			'lockDeepLinkedTemplate' => (bool) apply_filters( 'starter_templates_lock_deep_linked_template', false ),
 			'isWPFreshSite' => Astra_Sites::get_instance()->is_wp_fresh_site(),
 		);
 

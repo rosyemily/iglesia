@@ -25,6 +25,25 @@ class Smart_Tags {
 	use Get_Instance;
 
 	/**
+	 * Smart tags whose value differs between visitors of the same URL. {get_cookie:*}
+	 * is matched by prefix in smart_tags_callback().
+	 *
+	 * @since 2.14.3
+	 */
+	private const PER_VISITOR_TAGS = [
+		'{ip}',
+		'{http_referer}',
+		'{browser_name}',
+		'{browser_platform}',
+		'{user_id}',
+		'{user_display_name}',
+		'{user_first_name}',
+		'{user_last_name}',
+		'{user_email}',
+		'{user_login}',
+	];
+
+	/**
 	 * Constructor
 	 *
 	 * @since  0.0.1
@@ -36,53 +55,34 @@ class Smart_Tags {
 	/**
 	 * Smart Tag Render Function.
 	 *
+	 * Smart tags resolve only in SureForms form content. Any other block is returned as stored.
+	 *
 	 * @param string       $block_content Entire Block Content.
 	 * @param array<mixed> $block Block Properties As An Array.
 	 * @since 0.0.1
 	 * @return string
 	 */
 	public function render_form( $block_content, $block ) {
-		// Check if this block is a SureForms form block.
-		if ( strpos( $block_content, 'srfm-block' ) !== false ) {
-
-			// Check if it's any SRFM block.
-			if ( isset( $block['blockName'] ) && is_string( $block['blockName'] ) && strpos( $block['blockName'], 'srfm' ) !== false ) {
-
-				// Determine form ID based on block type.
-				$form_id = 0;
-				if ( 'srfm/form' === $block['blockName'] && ! empty( $block['attrs']['id'] ) ) {
-					$form_id = absint( $block['attrs']['id'] );
-				} elseif ( ! empty( $block['attrs']['formId'] ) ) {
-					$form_id = absint( $block['attrs']['formId'] );
-				}
-
-				// If we found a form ID, process it.
-				if ( $form_id ) {
-					$form_data = [ 'form-id' => $form_id ];
-
-					return Helper::get_string_value(
-						self::process_smart_tags( $block_content, null, $form_data )
-					);
-				}
-			}
-
+		if ( false === strpos( $block_content, '{' ) ) {
 			return $block_content;
 		}
 
-		// Check if the block content contains any SureForms smart tags like {*}.
-		if ( preg_match( '/\{[^\}]+\}/', $block_content ) ) {
+		$form_id = $this->get_block_form_id( $block );
 
-			$id        = get_the_id();
-			$form_data = [ 'form-id' => $id ];
-
-			if ( self::check_form_by_id( $id ) ) {
-				return Helper::get_string_value(
-					self::process_smart_tags( $block_content, null, $form_data )
-				);
-			}
+		if ( ! $form_id || ! preg_match( '/\{[^\}]+\}/', $block_content ) ) {
+			return $block_content;
 		}
 
-		return $block_content;
+		// Form content renders inside the_content, whose do_shortcode() runs after the
+		// blocks, and render_block runs this filter again over markup it already resolved
+		// (nested blocks, then the srfm/form block itself). A resolved value therefore must
+		// carry neither shortcode brackets nor smart tag braces: values such as
+		// {get_input:*}, {user_first_name} and {embed_post_title} come from visitors, users
+		// or post authors. Only the resolved values are encoded; shortcodes and tags written
+		// into the form still run.
+		return Helper::get_string_value(
+			self::process_smart_tags( $block_content, null, [ 'form-id' => $form_id ], true )
+		);
 	}
 
 	/**
@@ -90,10 +90,13 @@ class Smart_Tags {
 	 *
 	 * @param int|false $id Form id.
 	 * @since 0.0.1
+	 * @since 2.12.9 True only for a SureForms form post.
 	 * @return bool
 	 */
 	public function check_form_by_id( $id ) {
-		return get_post_type( Helper::get_integer_value( $id ) ) ? true : false;
+		$id = Helper::get_integer_value( $id );
+
+		return $id > 0 && SRFM_FORMS_POST_TYPE === get_post_type( $id );
 	}
 
 	/**
@@ -151,11 +154,16 @@ class Smart_Tags {
 	 * @param string            $content Form content.
 	 * @param array<mixed>|null $submission_data data from submission.
 	 * @param array<mixed>|null $form_data data from form.
+	 * @param bool              $encode_shortcode_brackets Encode `[`, `]`, `{` and `}` in each resolved value,
+	 *                                                     for page content that do_shortcode() and later
+	 *                                                     smart tag passes run over next.
 	 * @since 0.0.1 - return string
 	 * @since 1.11.0 - return array<mixed>
+	 * @since 2.13.0 - $encode_shortcode_brackets
+	 * @since 2.14.3 - $encode_shortcode_brackets also encodes `{` and `}`; tags are replaced in one pass, so a tag inside a resolved value is not expanded
 	 * @return string|array<mixed>
 	 */
-	public function process_smart_tags( $content, $submission_data = null, $form_data = null ) {
+	public function process_smart_tags( $content, $submission_data = null, $form_data = null, $encode_shortcode_brackets = false ) {
 
 		if ( ! $content ) {
 			return $content;
@@ -168,11 +176,15 @@ class Smart_Tags {
 		}
 
 		$get_smart_tag_list = self::smart_tag_list();
+		$replacements       = [];
 
 		foreach ( $matches[0] as $tag ) {
+			if ( isset( $replacements[ $tag ] ) ) {
+				continue;
+			}
+
 			$is_valid_tag = isset( $get_smart_tag_list[ $tag ] ) ||
-			strpos( $tag, 'get_input:' ) ||
-			strpos( $tag, 'get_cookie:' ) ||
+			self::is_request_tag( $tag ) ||
 			0 === strpos( $tag, '{form:' ) ||
 			0 === strpos( $tag, '{form-payment:' );
 
@@ -244,8 +256,17 @@ class Smart_Tags {
 			}
 
 			$replace = Helper::get_string_value( $smart_tag_value );
-			$content = str_replace( $tag, $replace, $content );
+			if ( $encode_shortcode_brackets ) {
+				// A value resolved for the page is text: no later shortcode or smart tag pass
+				// over the same markup may read a shortcode or a tag inside it.
+				$replace = str_replace( [ '[', ']', '{', '}' ], [ '&#91;', '&#93;', '&#123;', '&#125;' ], $replace );
+			}
+			$replacements[ $tag ] = $replace;
 		}
+
+		// One pass: strtr() never rescans replaced text, so a tag inside a resolved value
+		// (a visitor's submission, a post title) stays text.
+		$content = strtr( Helper::get_string_value( $content ), $replacements );
 
 		// Replace <p> around block-level elements with <div>.
 		$content = preg_replace(
@@ -270,9 +291,22 @@ class Smart_Tags {
 	 * @param array<mixed>|null $submission_data data from submission.
 	 * @param array<mixed>|null $form_data data from form.
 	 * @since 0.0.1
+	 * @since 2.14.3 Marks the page as not cacheable for a per-visitor tag.
 	 * @return mixed
 	 */
 	public static function smart_tags_callback( $tag, $submission_data = null, $form_data = null ) {
+		// These tags resolve from the current visitor's request or session, so a page
+		// that carries one must not be stored in a shared page cache. Signalled before
+		// the filter, so a filtered value is covered too.
+		if ( in_array( $tag, self::PER_VISITOR_TAGS, true ) || 0 === strpos( $tag, '{get_cookie:' ) ) {
+			if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+				define( 'DONOTCACHEPAGE', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- Standard page-cache opt-out constant.
+			}
+			if ( ! headers_sent() ) {
+				nocache_headers();
+			}
+		}
+
 		$parsed_tag = apply_filters( 'srfm_parse_smart_tags', null, compact( 'tag', 'submission_data', 'form_data' ) );
 
 		if ( ! is_null( $parsed_tag ) ) {
@@ -360,7 +394,7 @@ class Smart_Tags {
 				return '';
 
 			default:
-				if ( strpos( $tag, 'get_input:' ) || strpos( $tag, 'get_cookie:' ) ) {
+				if ( self::is_request_tag( $tag ) ) {
 					return self::parse_request_param( $tag );
 				}
 
@@ -369,7 +403,7 @@ class Smart_Tags {
 				}
 
 				if ( 0 === strpos( $tag, '{form-payment:' ) ) {
-					return self::parse_payment_smart_tag( $tag, $submission_data );
+					return self::parse_payment_smart_tag( $tag, $submission_data, $form_data );
 				}
 				break;
 		}
@@ -410,7 +444,7 @@ class Smart_Tags {
 	 * @return array<mixed>|string
 	 */
 	public static function parse_request_param( $value ) {
-		if ( ! $value ) {
+		if ( ! is_string( $value ) || ! self::is_request_tag( $value ) ) {
 			return '';
 		}
 
@@ -429,11 +463,18 @@ class Smart_Tags {
 				$var = Helper::get_string_value( filter_var( wp_unslash( $_SERVER['QUERY_STRING'] ), FILTER_SANITIZE_URL ) );
 			}
 			parse_str( $var, $parameters );
-			return isset( $parameters[ $param ] ) ? esc_attr( sanitize_text_field( Helper::get_string_value( $parameters[ $param ] ) ) ) : '';
+			return isset( $parameters[ $param ] ) ? self::neutralize_request_value( esc_attr( sanitize_text_field( Helper::get_string_value( $parameters[ $param ] ) ) ) ) : '';
 		}
 
 		if ( $param && strpos( $value, 'get_cookie:' ) !== false ) {
-			return isset( $_COOKIE[ $param ] ) ? esc_attr( sanitize_text_field( wp_unslash( $_COOKIE[ $param ] ) ) ) : '';
+			// WordPress' own cookies carry the session and the comment author identity.
+			// Reading them here would hand them to whoever can place the tag, server
+			// side, which is why being HttpOnly does not protect them.
+			if ( preg_match( '/^(?:wordpress_|wp-|wp_|comment_author)/i', $param ) ) {
+				return '';
+			}
+
+			return isset( $_COOKIE[ $param ] ) ? self::neutralize_request_value( esc_attr( sanitize_text_field( wp_unslash( $_COOKIE[ $param ] ) ) ) ) : '';
 		}
 
 		return '';
@@ -591,10 +632,11 @@ class Smart_Tags {
 	 *
 	 * @param string            $value tag.
 	 * @param array<mixed>|null $submission_data data from submission.
+	 * @param array<mixed>|null $form_data smart-tag context (expects 'form-id' of the form being rendered).
 	 * @since  2.0.0
 	 * @return string
 	 */
-	public static function parse_payment_smart_tag( $value, $submission_data = null ) {
+	public static function parse_payment_smart_tag( $value, $submission_data = null, $form_data = null ) {
 		if ( ! $submission_data ) {
 			return '';
 		}
@@ -666,6 +708,16 @@ class Smart_Tags {
 			return '';
 		}
 
+		// A payment row is only resolved for the form being rendered, identified by the
+		// caller's 'form-id' context. The row id comes from submission data, which not
+		// every consumer has verified, so a row is never read without that binding:
+		// a missing or non-numeric context resolves nothing.
+		$context_form_id = is_array( $form_data ) && isset( $form_data['form-id'] ) && is_numeric( $form_data['form-id'] ) ? absint( $form_data['form-id'] ) : 0;
+		$entry_form_id   = isset( $payment_entry['form_id'] ) && is_numeric( $payment_entry['form_id'] ) ? absint( $payment_entry['form_id'] ) : 0;
+		if ( 0 === $context_form_id || $context_form_id !== $entry_form_id ) {
+			return '';
+		}
+
 		// Return the requested property.
 		switch ( $property ) {
 			case 'order-id':
@@ -718,6 +770,68 @@ class Smart_Tags {
 			default:
 				return '';
 		}
+	}
+
+	/**
+	 * Get the form a rendered block belongs to.
+	 *
+	 * @param array<mixed> $block Block Properties As An Array.
+	 * @since 2.12.9
+	 * @return int Form ID, or 0 when the block is not form content.
+	 */
+	private function get_block_form_id( $block ) {
+		// Blocks of a form that get_form_markup() is rendering (block, shortcode, page builders).
+		$form_id = Generate_Form_Markup::get_rendering_form_id();
+		if ( $form_id ) {
+			return $form_id;
+		}
+
+		if ( isset( $block['blockName'] ) && 'srfm/form' === $block['blockName'] && ! empty( $block['attrs']['id'] ) ) {
+			// The form block itself, after its markup has rendered.
+			$form_id = Helper::get_integer_value( $block['attrs']['id'] );
+		} elseif ( is_singular( SRFM_FORMS_POST_TYPE ) && get_queried_object_id() === get_the_ID() ) {
+			// The form post's own page, such as the Instant Form page. Tied to the queried
+			// object so that a loop rendering forms inside another post cannot borrow it:
+			// in that case the queried object is the outer post, not the form.
+			$form_id = Helper::get_integer_value( get_the_ID() );
+		}
+
+		return $this->check_form_by_id( $form_id ) ? $form_id : 0;
+	}
+
+	/**
+	 * Whether a tag is a request smart tag: {get_input:name} or {get_cookie:name}, matched in full.
+	 *
+	 * @param string $tag Smart tag.
+	 * @since 2.12.9
+	 * @return bool
+	 */
+	private static function is_request_tag( $tag ) {
+		return 1 === preg_match( '/^\{get_(?:input|cookie):[\p{L}\p{M}\p{N}_-]+\}\z/u', $tag );
+	}
+
+	/**
+	 * Make an escaped request value safe to place in form content.
+	 *
+	 * The value can land in an href or src attribute, where esc_attr() keeps the scheme
+	 * intact. Browsers decode character references, at any code point, and ignore
+	 * whitespace and control characters in a scheme, so the check does the same; a value
+	 * with a script scheme is dropped. Braces are returned as character references so a
+	 * later smart tag pass over the same markup cannot read a tag inside the value.
+	 *
+	 * @param string $value Escaped request value.
+	 * @since 2.12.9
+	 * @return string The value, or an empty string when it carries a script scheme.
+	 */
+	private static function neutralize_request_value( $value ) {
+		$decoded = html_entity_decode( wp_kses_decode_entities( $value ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		$scheme  = strtolower( Helper::get_string_value( preg_replace( '/[\t\r\n]+/', '', ltrim( $decoded, "\x00..\x20" ) ) ) );
+
+		if ( preg_match( '/^(?:javascript|vbscript|data):/', $scheme ) ) {
+			return '';
+		}
+
+		return str_replace( [ '{', '}' ], [ '&#123;', '&#125;' ], $value );
 	}
 
 	/**
@@ -867,7 +981,9 @@ class Smart_Tags {
 		}
 
 		if ( property_exists( $post, $value ) ) {
-			return $post->{$value};
+			// Escaped here because a field default is escaped while it is still the
+			// literal tag, so this value is pasted in after that happened.
+			return esc_attr( Helper::get_string_value( $post->{$value} ) );
 		}
 
 		return '';

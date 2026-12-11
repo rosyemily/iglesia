@@ -12,6 +12,7 @@ use SureDonation\Inc\Database\Tables\Donors;
 use SureDonation\Inc\Emails\Email_Handler;
 use SureDonation\Inc\Helper;
 use SureDonation\Inc\Payments\Payment_Helper;
+use SureDonation\Inc\Pdf\Receipt_Generator;
 use SureDonation\Inc\Payments\Stripe\Stripe_Helper;
 use WP_Error;
 use WP_REST_Request;
@@ -122,8 +123,18 @@ class Donations_API {
 					],
 					'status' => [
 						'required'          => true,
+						'type'              => 'string',
+						// Sourced from the table's own whitelist rather than
+						// restated: the two lists had already drifted — suspicious
+						// is written on an amount mismatch and was missing here.
+						'enum'              => Donations::get_valid_statuses(),
 						'sanitize_callback' => 'sanitize_text_field',
-						'enum'              => [ 'pending', 'processing', 'completed', 'failed', 'refunded', 'partially_refunded', 'cancelled' ],
+						// Required for the enum to be enforced at all. An arg with
+						// a sanitize_callback and no validate_callback has its enum
+						// silently skipped (see #340), so this endpoint answered
+						// "updated successfully" to a status it had refused to
+						// write.
+						'validate_callback' => 'rest_validate_request_arg',
 					],
 				],
 			],
@@ -151,8 +162,10 @@ class Donations_API {
 				'args'                => [
 					'action' => [
 						'required'          => true,
-						'sanitize_callback' => 'sanitize_text_field',
+						'type'              => 'string',
 						'enum'              => [ 'delete', 'update_status' ],
+						'sanitize_callback' => 'sanitize_text_field',
+						'validate_callback' => 'rest_validate_request_arg',
 					],
 					'ids'    => [
 						'required'          => true,
@@ -161,8 +174,10 @@ class Donations_API {
 						},
 					],
 					'status' => [
+						'type'              => 'string',
+						'enum'              => Donations::get_valid_statuses(),
 						'sanitize_callback' => 'sanitize_text_field',
-						'enum'              => [ 'pending', 'processing', 'completed', 'failed', 'refunded', 'partially_refunded', 'cancelled' ],
+						'validate_callback' => 'rest_validate_request_arg',
 					],
 				],
 			],
@@ -189,8 +204,14 @@ class Donations_API {
 					],
 					'refund_type'    => [
 						'required'          => true,
-						'sanitize_callback' => 'sanitize_text_field',
+						'type'              => 'string',
 						'enum'              => [ 'full', 'partial' ],
+						'sanitize_callback' => 'sanitize_text_field',
+						// The last arg in this file carrying the #340 shape: an
+						// enum that reads as enforced and is not. rest_validate_
+						// request_arg() reads the schema's type, so the type above
+						// is not decoration.
+						'validate_callback' => 'rest_validate_request_arg',
 					],
 					'refund_notes'   => [
 						'sanitize_callback' => 'sanitize_textarea_field',
@@ -306,6 +327,10 @@ class Donations_API {
 		// Format and return the donation data.
 		$formatted = $this->format_donation( $donation );
 
+		// Detail-screen only, so the list endpoints stay as lean as before.
+		$formatted['payment_method_label'] = Helper::get_payment_method_label( Helper::get_string_value( $donation['gateway'] ?? '' ) );
+		$formatted['gateway_details']      = $this->get_gateway_details( $donation );
+
 		return new WP_REST_Response(
 			[
 				'success'  => true,
@@ -313,6 +338,51 @@ class Donations_API {
 			],
 			200
 		);
+	}
+
+	/**
+	 * Get the link a gateway offers for one donation, for its detail screen.
+	 *
+	 * A gateway that SureDonation does not ship (a donation recorded by another
+	 * plugin, say) can point the admin at its own record of the payment. The
+	 * filter's result is untrusted: anything that is not an http(s) URL drops
+	 * the link, and only the two known keys survive.
+	 *
+	 * @param array<mixed> $donation Donation row.
+	 * @return array{url: string, url_label: string}|array{} The link, or an empty array when there is none.
+	 * @since 1.7.4
+	 */
+	private function get_gateway_details( $donation ) {
+		/**
+		 * Filters the gateway link shown on a donation's detail screen.
+		 *
+		 * Return `[ 'url' => ..., 'url_label' => ... ]` to show a button that
+		 * opens `url` in a new tab, labelled `url_label`. The default, an empty
+		 * array, shows nothing.
+		 *
+		 * @param array<string, string> $details  Gateway details. Empty by default.
+		 * @param array<mixed>          $donation Donation row.
+		 * @since 1.7.4
+		 */
+		$details = apply_filters( 'suredonation_donation_gateway_details', [], $donation );
+
+		if ( ! is_array( $details ) ) {
+			return [];
+		}
+
+		$url = esc_url_raw( Helper::get_string_value( $details['url'] ?? '' ), [ 'http', 'https' ] );
+		// esc_url_raw() skips its protocol list for URLs starting with "/", so a
+		// relative or protocol-relative URL needs this check of its own.
+		if ( '' === $url || ! in_array( wp_parse_url( $url, PHP_URL_SCHEME ), [ 'http', 'https' ], true ) ) {
+			return [];
+		}
+
+		return [
+			'url'       => $url,
+			// Not escaped: React escapes on output, and escaping here would show
+			// entities in the button.
+			'url_label' => sanitize_text_field( Helper::get_string_value( $details['url_label'] ?? '' ) ),
+		];
 	}
 
 	/**
@@ -333,6 +403,9 @@ class Donations_API {
 		$donor    = $request->get_param( 'donor' ) ?? '';
 		$sort_by  = $request->get_param( 'sort_by' ) ?? 'created_at';
 		$order    = $request->get_param( 'order' ) ?? 'desc';
+		// Inclusive created_at days (Y-m-d), already validated by the route args.
+		$after  = sanitize_text_field( Helper::get_string_value( $request->get_param( 'after' ) ?? '' ) );
+		$before = sanitize_text_field( Helper::get_string_value( $request->get_param( 'before' ) ?? '' ) );
 
 		// Calculate pagination.
 		$limit  = absint( $per_page );
@@ -340,7 +413,7 @@ class Donations_API {
 
 		// If filtering by donor, use the donor-specific query.
 		if ( ! empty( $donor ) ) {
-			$donor_data = Donations::get_by_donor_id( absint( $donor ), $limit, $offset );
+			$donor_data = Donations::get_by_donor_id( absint( $donor ), $limit, $offset, $after, $before );
 			$results    = $donor_data['donations'];
 			$total      = $donor_data['total'];
 		} else {
@@ -352,11 +425,13 @@ class Donations_API {
 				$limit,
 				$offset,
 				$sort_by, // using whitelist validation in the method.
-				strtoupper( $order ) // using whitelist validation in the method.
+				strtoupper( $order ), // using whitelist validation in the method.
+				$after,
+				$before
 			);
 
 			// Get total count.
-			$total = Donations::count_admin_list( $status, ! empty( $campaign ) ? absint( $campaign ) : 0, sanitize_text_field( $search ) );
+			$total = Donations::count_admin_list( $status, ! empty( $campaign ) ? absint( $campaign ) : 0, sanitize_text_field( $search ), $after, $before );
 		}
 
 		// Format donations data.
@@ -522,6 +597,7 @@ class Donations_API {
 			'donation_type',
 			'is_anonymous',
 			'donor_comment',
+			'donor_comment_status',
 			'payment_status',
 			'gateway',
 			'transaction_id',
@@ -587,12 +663,43 @@ class Donations_API {
 		}
 
 		$old_status = $donation['payment_status'] ?? 'pending';
-		Donations::update_status( $donation_id, $status );
+		$updated    = Donations::update_status( $donation_id, $status );
+
+		// Strictly false, which is update_status() refusing the value. A 0 is
+		// $wpdb->update() reporting that no row changed, which cannot mean "no
+		// such row" here because the 404 above already proved it exists, and
+		// cannot mean "same status" either because update() always writes
+		// updated_at. Treating both as success is how a refused write looked
+		// like a successful one to every client.
+		//
+		// Note for anyone comparing this with bulk_action(): that path has no
+		// existence check, so a 0 there does mean "no such row" and is
+		// correctly counted as a failure. The two are not in conflict.
+		if ( false === $updated ) {
+			return new WP_Error(
+				'donation_status_not_updated',
+				__( 'The donation status could not be updated.', 'suredonation' ),
+				[ 'status' => 500 ]
+			);
+		}
 
 		// If status changed to completed, update donor stats.
+		//
+		// Guarded, not plain: an admin completing a still-pending donation here
+		// does not stop the gateway webhook arriving for the same row later
+		// (Stripe retries for days), and the webhook still credits the donor
+		// when it finds the row already completed. Without a marker written
+		// here, that webhook would record the same donation a second time and
+		// double the donor's total, count and largest gift.
 		if ( 'completed' !== $old_status && 'completed' === $status ) {
 			if ( ! empty( $donation['donor_id'] ) ) {
-				Donors::record_donation( $donation['donor_id'], floatval( $donation['amount'] ) );
+				// The row may be from either gateway; the helper credits what the
+				// donor was charged on both. That figure is in the donation's own
+				// currency, so the row's currency and stamped rate travel with it
+				// and record_donation() converts once, at the rate the gift was
+				// actually taken at.
+				$currency_val = $donation['currency'] ?? '';
+				Donors::record_donation_once( $donation['donor_id'], Donations::get_charged_amount( $donation ), $donation_id, is_string( $currency_val ) ? $currency_val : '', $donation['exchange_rate'] ?? null );
 			}
 		}
 
@@ -618,6 +725,27 @@ class Donations_API {
 		$result = Donations::delete( $donation_id );
 
 		if ( ! $result ) {
+			// A donation is kept, deliberately, when its receipt PDF could not
+			// be removed, so that the pointer stays reachable for a retry
+			// instead of the file being orphaned. That reads as an unexplained
+			// failure unless it is named: the admin has to fix the filesystem,
+			// not retry.
+			//
+			// Ask the helper again rather than inferring from the surviving
+			// pointer. It is idempotent and reports whether a file is still
+			// there, so this is the fact rather than a guess: a row whose
+			// DELETE failed after its receipt was already removed would
+			// otherwise be reported as an uploads-permissions problem.
+			$donation = Donations::get( $donation_id );
+
+			if ( is_array( $donation ) && ! Receipt_Generator::delete_receipt( Helper::get_string_value( $donation['receipt_pdf_url'] ?? '' ) ) ) {
+				return new WP_Error(
+					'receipt_delete_failed',
+					__( 'This donation was kept because its PDF receipt could not be removed from the uploads folder. Deleting the record on its own would leave the receipt behind. Check the permissions on the uploads folder, then try again.', 'suredonation' ),
+					[ 'status' => 500 ]
+				);
+			}
+
 			return new WP_Error(
 				'delete_failed',
 				__( 'Failed to delete donation.', 'suredonation' ),
@@ -742,10 +870,38 @@ class Donations_API {
 			);
 		}
 
-		// Validate refund amount.
-		$gateway         = $donation['gateway'] ?? 'stripe';
+		// Only gateways in REFUNDABLE_GATEWAYS are refunded here. Every other
+		// gateway (an offline gift, or a donation taken through another plugin)
+		// is refunded where the money was taken, so it is refused before any
+		// amount check, gateway call or write. Compared in lower case, because
+		// imports and the create endpoints store the gateway as it was typed.
+		$gateway = strtolower( trim( Helper::get_string_value( $donation['gateway'] ?? 'stripe' ) ) );
+		if ( ! in_array( $gateway, Payment_Helper::REFUNDABLE_GATEWAYS, true ) ) {
+			$gateway_label = trim( Helper::get_payment_method_label( Helper::get_string_value( $gateway ) ) );
+
+			return new WP_Error(
+				'refund_not_supported',
+				'' !== $gateway_label
+					? sprintf(
+						/* translators: %s: payment method label, e.g. WooCommerce or Offline Donation. */
+						__( 'SureDonation cannot refund this donation (payment method: %s). Refund it where the payment was taken.', 'suredonation' ),
+						$gateway_label
+					)
+					: __( 'SureDonation cannot refund this donation. Refund it where the payment was taken.', 'suredonation' ),
+				[ 'status' => 400 ]
+			);
+		}
+
+		// Validate refund amount. The cap is what the gateway took, which on a
+		// gateway storing the base gift in `amount` is more than that column:
+		// a PayPal donor who covered fees was charged amount + fees_covered,
+		// and capping at `amount` left the fee permanently unrefundable here
+		// while PayPal itself offered the full capture back. The webhook that
+		// records a refund made inside PayPal already totals it this way
+		// (pay-pal-webhook-listener.php), so the two paths agreed on the status
+		// threshold but not on the limit.
 		$currency        = $donation['currency'] ?? 'USD';
-		$total_amount    = $this->amount_to_stripe_format( floatval( $donation['amount'] ), $currency );
+		$total_amount    = $this->amount_to_stripe_format( Donations::get_charged_amount( $donation ), $currency );
 		$refunded_amount = $this->amount_to_stripe_format( floatval( $donation['refunded_amount'] ?? 0 ), $currency );
 		$refundable      = $total_amount - $refunded_amount;
 
@@ -1088,56 +1244,86 @@ class Donations_API {
 	 */
 	private function get_donation_args( $required = true ) {
 		return [
-			'campaign_id'    => [
+			'campaign_id'          => [
 				'required'          => $required,
 				'sanitize_callback' => 'absint',
 			],
-			'donor_name'     => [
+			'donor_name'           => [
 				'sanitize_callback' => 'sanitize_text_field',
 			],
-			'donor_email'    => [
+			'donor_email'          => [
 				'sanitize_callback' => 'sanitize_email',
 			],
-			'donor_phone'    => [
+			'donor_phone'          => [
 				'sanitize_callback' => 'sanitize_text_field',
 			],
-			'amount'         => [
+			'amount'               => [
 				'required'          => $required,
 				'sanitize_callback' => static function ( $value ) {
 					return floatval( $value );
 				},
 			],
-			'fees_covered'   => [
+			'fees_covered'         => [
 				'sanitize_callback' => static function ( $value ) {
 					return floatval( $value );
 				},
 			],
-			'donation_type'  => [
-				'default'           => 'one-time',
+			// No 'default' on this or 'payment_status' below, deliberately. These args
+			// are shared with the update route, where WordPress fills an absent param
+			// with its declared default before the callback runs — so update_donation()'
+			// s `! is_null()` test passes and the field is written even though the
+			// client never sent it. A partial update (e.g. the Donor Comment panel
+			// sending only donor_comment_status) therefore reset payment_status to
+			// 'pending' and donation_type to 'one-time', un-completing the donation and
+			// downgrading a subscription. create_donation() supplies its own fallbacks
+			// (`?? 'pending'`, `?? 'one-time'`), so nothing depends on the defaults here.
+			'donation_type'        => [
 				'enum'              => [ 'one-time', 'recurring', 'renewal' ],
 				'sanitize_callback' => 'sanitize_text_field',
 				'validate_callback' => static function ( $param ) {
 					return in_array( $param, [ 'one-time', 'recurring', 'renewal' ], true );
 				},
 			],
-			'is_anonymous'   => [
+			'is_anonymous'         => [
 				'sanitize_callback' => 'rest_sanitize_boolean',
 			],
-			'donor_comment'  => [
-				'sanitize_callback' => 'wp_kses_post',
+			'donor_comment'        => [
+				// sanitize_textarea_field, matching the capture path in
+				// Payment_Helper::get_mapped_donor_comment(). wp_kses_post() was
+				// actively destructive here: it parses anything tag-shaped, so a
+				// moderator saving the comment "a < b and 3 > 2" stored "a <b> 2"
+				// — losing " and 3 " — and any surviving markup then rendered as
+				// literal angle brackets, because the campaign page esc_html()s.
+				// Both sanitizers preserve the donor's newlines.
+				'sanitize_callback' => 'sanitize_textarea_field',
 			],
-			'payment_status' => [
-				'default'           => 'pending',
-				'enum'              => [ 'pending', 'processing', 'completed', 'failed', 'refunded', 'partially_refunded', 'cancelled' ],
+			'donor_comment_status' => [
+				'enum'              => [ 'approved', 'pending', 'rejected' ],
 				'sanitize_callback' => 'sanitize_text_field',
+				// A sanitize_callback silently disables `enum` enforcement, so the
+				// allowed set is checked here too — otherwise any string would reach
+				// the column and every comment would read as un-approved.
 				'validate_callback' => static function ( $param ) {
-					return in_array( $param, [ 'pending', 'processing', 'completed', 'failed', 'refunded', 'partially_refunded', 'cancelled' ], true );
+					return in_array( $param, Donations::get_valid_comment_statuses(), true );
 				},
 			],
-			'gateway'        => [
+			'payment_status'       => [
+				'type'              => 'string',
+				// Deliberately no 'default'. These args are shared with the
+				// update route, and WordPress fills an absent param with its
+				// default before the callback runs — so update_donation()'s
+				// `! is_null()` test passes and the status is overwritten on a
+				// partial update the client never sent it in. dev carries the
+				// default; keeping it here would reinstate that bug. See
+				// Test_Donations_API::test_update_donation_ignores_unsent_fields().
+				'enum'              => Donations::get_valid_statuses(),
+				'sanitize_callback' => 'sanitize_text_field',
+				'validate_callback' => 'rest_validate_request_arg',
+			],
+			'gateway'              => [
 				'sanitize_callback' => 'sanitize_text_field',
 			],
-			'transaction_id' => [
+			'transaction_id'       => [
 				'sanitize_callback' => 'sanitize_text_field',
 			],
 		];
@@ -1223,7 +1409,7 @@ class Donations_API {
 		// sub-fields on the entry screen; '' for standalone fields.
 		$submitted_fields = [];
 		if ( isset( $donation_data['fields'] ) && is_array( $donation_data['fields'] ) ) {
-			foreach ( $donation_data['fields'] as $field ) {
+			foreach ( $donation_data['fields'] as $slug => $field ) {
 				if ( ! is_array( $field ) ) {
 					continue;
 				}
@@ -1231,8 +1417,14 @@ class Donations_API {
 				// already sanitized at write time and React escapes on render, so
 				// esc_html here would double-encode (e.g. "Cats & Dogs" -> "Cats &amp; Dogs").
 				$submitted_fields[] = [
+					// The stored key. Labels are admin-editable and translatable;
+					// an add-on that presents a group its own way matches on this.
+					'slug'  => sanitize_text_field( Helper::get_string_value( $slug ) ),
 					'label' => sanitize_text_field( Helper::get_string_value( $field['label'] ?? '' ) ),
-					'value' => sanitize_text_field( Helper::get_string_value( $field['value'] ?? '' ) ),
+					// Checkbox fields store a canonical untranslated token so the
+					// stored column stays locale-stable; it is translated here, on
+					// read, for the entry screen. Non-checkbox values pass through.
+					'value' => sanitize_text_field( Helper::format_checkbox_field_value( $field['value'] ?? '' ) ),
 					'group' => sanitize_text_field( Helper::get_string_value( $field['group'] ?? '' ) ),
 				];
 			}
@@ -1255,11 +1447,26 @@ class Donations_API {
 			'donor_phone'            => esc_html( Helper::get_string_value( $donation['donor_phone'] ?? '' ) ),
 			'amount'                 => Helper::get_float_value( $donation['amount'] ?? 0 ),
 			'fees_covered'           => Helper::get_float_value( $donation['fees_covered'] ?? 0 ),
+			// Derived rather than left to the client: `amount` alone is the
+			// charged total on some gateways and the base gift on others, and a
+			// refund dialog that worked that out for itself would need its own
+			// copy of GATEWAYS_STORING_BASE_AMOUNT to keep in step with the cap
+			// the REST refund route applies.
+			'charged_amount'         => Helper::get_float_value( Donations::get_charged_amount( $donation ) ),
 			'refunded_amount'        => Helper::get_float_value( $donation['refunded_amount'] ?? 0 ),
 			'currency'               => esc_html( Helper::get_string_value( $donation['currency'] ?? 'USD' ) ),
 			'donation_type'          => esc_html( Helper::get_string_value( $donation['donation_type'] ?? 'one-time' ) ),
 			'is_anonymous'           => ! empty( $donation['is_anonymous'] ),
-			'donor_comment'          => wp_kses_post( Helper::get_string_value( $donation['donor_comment'] ?? '' ) ),
+			// Returned raw, unlike its neighbours. The only consumer is the React
+			// moderation panel, which renders it as a text child and so escapes it
+			// itself; and DonorCommentSection writes this value straight back on
+			// Save. Running it through wp_kses_post() here therefore did not
+			// protect anything — it parsed anything tag-shaped and the moderator
+			// persisted the parsed result, so "a < b and 3 > 2" was shown as
+			// "a <b> 2" and saved as "a  2". esc_html() would be just as wrong:
+			// the panel would display the entities rather than the donor's text.
+			'donor_comment'          => Helper::get_string_value( $donation['donor_comment'] ?? '' ),
+			'donor_comment_status'   => esc_html( Helper::get_string_value( $donation['donor_comment_status'] ?? 'approved' ) ),
 			'payment_status'         => esc_html( Helper::get_string_value( $donation['payment_status'] ?? 'pending' ) ),
 			'payment_mode'           => esc_html( Helper::get_string_value( $payment_mode ) ),
 			'gateway'                => esc_html( Helper::get_string_value( $donation['gateway'] ?? '' ) ),

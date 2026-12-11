@@ -15,6 +15,7 @@
     "spectra/accordion-child-details"
   ],
   "supports": {
+    "html": false,
     "anchor": true,
     "__experimentalBorder": {
       "width": true,
@@ -63,7 +64,10 @@
   },
   "editorScript": "file:./index.js",
   "editorStyle": "file:./index.css",
-  "style": "file:./style-index.css",
+  "style": [
+    "file:./style-index.css",
+    "spectra-blocks-common"
+  ],
   "providesContext": {
     "spectra/accordion/item/isActiveInEditor": "isActiveInEditor",
     "spectra/accordion/item/textColorSecondary": "textColorSecondary",
@@ -79,7 +83,6 @@
     "spectra/accordion/textColorHover",
     "spectra/accordion/backgroundColor",
     "spectra/accordion/backgroundColorHover",
-    "spectra/accordion/backgroundGradient",
     "spectra/accordion/backgroundGradientHover"
   ],
   "attributes": {

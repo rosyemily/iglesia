@@ -55,7 +55,7 @@ class Offline_Helper {
 
 		// Apply wp_kses_post first to sanitize the HTML template, then replace smart tags.
 		// This avoids double-encoding of entities in smart tag values (e.g. "Tom & Jerry").
-		$instructions = wp_kses_post( $instructions );
+		$instructions = Helper::kses_post_svg_safe( $instructions );
 		return str_replace( array_keys( $tags ), array_values( $tags ), $instructions );
 	}
 

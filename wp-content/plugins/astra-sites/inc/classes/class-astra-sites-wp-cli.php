@@ -245,7 +245,7 @@ if ( class_exists( 'WP_CLI_Command' ) && ! class_exists( 'Astra_Sites_WP_CLI' ) 
 			if ( isset( $demo_data['astra-site-cartflows-path'] ) && ! empty( $demo_data['astra-site-cartflows-path'] ) ) {
 				// Check if CartFlows plugin is in required plugins list before importing.
 				if ( $this->is_plugin_required( $demo_data, 'cartflows' ) ) {
-					Astra_Sites_Importer::get_instance()->import_cartflows( $demo_data['astra-site-cartflows-path'] );
+					WP_CLI::runcommand( 'astra-sites import_plugin_data cartflows' );
 				} else {
 					WP_CLI::line( __( 'Skipping CartFlows import - plugin not in required list.', 'astra-sites' ) );
 				}
@@ -256,8 +256,8 @@ if ( class_exists( 'WP_CLI_Command' ) && ! class_exists( 'Astra_Sites_WP_CLI' ) 
 			 */
 			if ( isset( $demo_data['astra-site-cart-abandonment-recovery-path'] ) && ! empty( $demo_data['astra-site-cart-abandonment-recovery-path'] ) ) {
 				// Check if Cart Abandonment Recovery plugin is in required plugins list before importing.
-				if ( $this->is_plugin_required( $demo_data, 'cart-abandonment-recovery' ) ) {
-					Astra_Sites_Importer::get_instance()->import_cart_abandonment_recovery( $demo_data['astra-site-cart-abandonment-recovery-path'] );
+				if ( $this->is_plugin_required( $demo_data, 'woo-cart-abandonment-recovery' ) ) {
+					WP_CLI::runcommand( 'astra-sites import_plugin_data cart-abandonment-recovery' );
 				} else {
 					WP_CLI::line( __( 'Skipping Cart Abandonment Recovery import - plugin not in required list.', 'astra-sites' ) );
 				}
@@ -268,8 +268,8 @@ if ( class_exists( 'WP_CLI_Command' ) && ! class_exists( 'Astra_Sites_WP_CLI' ) 
 			 */
 			if ( isset( $demo_data['astra-site-wpforms-path'] ) && ! empty( $demo_data['astra-site-wpforms-path'] ) ) {
 				// Check if WPForms plugin is in required plugins list before importing.
-				if ( $this->is_plugin_required( $demo_data, 'wpforms' ) ) {
-					Astra_Sites_Importer::get_instance()->import_wpforms( $demo_data['astra-site-wpforms-path'] );
+				if ( $this->is_plugin_required( $demo_data, 'wpforms-lite' ) ) {
+					WP_CLI::runcommand( 'astra-sites import_plugin_data wpforms' );
 				} else {
 					WP_CLI::line( __( 'Skipping WPForms import - plugin not in required list.', 'astra-sites' ) );
 				}
@@ -281,7 +281,7 @@ if ( class_exists( 'WP_CLI_Command' ) && ! class_exists( 'Astra_Sites_WP_CLI' ) 
 			if ( isset( $demo_data['astra-site-latepoint-path'] ) && ! empty( $demo_data['astra-site-latepoint-path'] ) ) {
 				// Check if LatePoint plugin is in required plugins list before importing.
 				if ( $this->is_plugin_required( $demo_data, 'latepoint' ) ) {
-					Astra_Sites_Importer::get_instance()->import_latepoint( $demo_data['astra-site-latepoint-path'] );
+					WP_CLI::runcommand( 'astra-sites import_plugin_data latepoint' );
 				} else {
 					WP_CLI::line( __( 'Skipping LatePoint import - plugin not in required list.', 'astra-sites' ) );
 				}
@@ -399,6 +399,62 @@ if ( class_exists( 'WP_CLI_Command' ) && ! class_exists( 'Astra_Sites_WP_CLI' ) 
 		 */
 		public function import_end() {
 			Helper::import_end();
+		}
+
+		/**
+		 * Import data belonging to a plugin installed during this run.
+		 *
+		 * Runs in its own process deliberately. The importing process booted before these
+		 * plugins were installed, so their classes were never registered in it, and
+		 * `Astra_Sites_Importer::ensure_plugin_loaded()` cannot recover that: its synthetic
+		 * `do_action( 'plugins_loaded' )` is skipped whenever WordPress has already fired that
+		 * hook, which it always has by the time a WP-CLI command runs. A fresh process boots
+		 * with the plugin active and needs no workaround -- which is why the same import
+		 * succeeds on a second run today.
+		 *
+		 * Takes no URL: the importers read it from the import data that `import` saved
+		 * (`astra_get_site_data()`), so no template-API value reaches the shell.
+		 *
+		 * ## OPTIONS
+		 *
+		 * <type>
+		 * : Which importer to run.
+		 * ---
+		 * options:
+		 *   - cartflows
+		 *   - cart-abandonment-recovery
+		 *   - wpforms
+		 *   - latepoint
+		 * ---
+		 *
+		 * ## EXAMPLES
+		 *
+		 *      $ wp astra-sites import_plugin_data cartflows
+		 *
+		 * @since 4.7.14
+		 * @param  array $args       Arguments.
+		 * @param  array $assoc_args Associated Arguments.
+		 * @return void
+		 */
+		public function import_plugin_data( $args = array(), $assoc_args = array() ) {
+
+			$type = isset( $args[0] ) ? sanitize_key( $args[0] ) : '';
+
+			$importers = array(
+				'cartflows'                 => 'import_cartflows',
+				'cart-abandonment-recovery' => 'import_cart_abandonment_recovery',
+				'wpforms'                   => 'import_wpforms',
+				'latepoint'                 => 'import_latepoint',
+			);
+
+			if ( ! isset( $importers[ $type ] ) ) {
+				/* translators: %s is the requested importer name. */
+				WP_CLI::error( sprintf( esc_html__( 'Unknown importer: %s', 'astra-sites' ), $type ) );
+			}
+
+			$method = $importers[ $type ];
+
+			Astra_Sites_Importer::get_instance()->$method();
 		}
 
 		/**
@@ -1137,6 +1193,12 @@ if ( class_exists( 'WP_CLI_Command' ) && ! class_exists( 'Astra_Sites_WP_CLI' ) 
 			/* translators: %s is the plugin name. */
 			WP_CLI::line( sprintf( __( 'Activating plugin: %s', 'astra-sites' ), $plugin['name'] ) );
 			
+			// Earlier plugins were activated in subprocesses; drop this process's stale copy of
+			// active_plugins, or activate_plugin() writes it back and deactivates them.
+			wp_cache_delete( 'alloptions', 'options' );
+			wp_cache_delete( 'notoptions', 'options' );
+			wp_cache_delete( 'active_plugins', 'options' );
+
 			// Capture output to check for dependency errors.
 			ob_start();
 			Helper::required_plugin_activate( $plugin['init'], $demo_data['astra-site-options-data'], $demo_data['astra-enabled-extensions'] );

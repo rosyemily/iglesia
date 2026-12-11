@@ -195,6 +195,18 @@ if ( ! class_exists( 'Astra_Sites_Importer' ) ) {
 		 * @since 3.1.3
 		 */
 		public function delete_related_transient() {
+			// A previous import's batch can finish while a newer import is running, or after the
+			// newer import fetched its template data but before it set the start flag. Keep that
+			// import's state; the next batch completion with no newer import cleans it up.
+			$batch_started = get_option( 'astra_sites_batch_process_started_time', 0 );
+			$data_saved    = get_option( 'astra_sites_import_data_saved_time', 0 );
+			$data_is_newer = is_numeric( $batch_started ) && is_numeric( $data_saved )
+				&& (int) $batch_started > 0 && (int) $data_saved > (int) $batch_started;
+
+			if ( astra_sites_has_import_started() || $data_is_newer ) {
+				return;
+			}
+
 			delete_option( 'astra_sites_batch_process_started' );
 			delete_option( 'astra_sites_batch_process_started_time' );
 			delete_option( 'astra_sites_batch_process_complete' );
@@ -245,11 +257,15 @@ if ( ! class_exists( 'Astra_Sites_Importer' ) ) {
 		 * These pages are re created via our XML import step.
 		 * In order to avoid the duplicacy we restrict these page creation process.
 		 *
+		 * Runs at PHP_INT_MAX so nothing can add pages back after us. Astra theme's
+		 * `astra_enforce_woo_shortcode_pages()` (priority 99) re-adds `cart` and `checkout`
+		 * without a `name` or `title`, which WooCommerce publishes as two blank pages.
+		 *
 		 * @since 3.0.0
 		 */
 		public function disable_default_woo_pages_creation() {
 			if ( astra_sites_has_import_started() ) {
-				add_filter( 'woocommerce_create_pages', '__return_empty_array' );
+				add_filter( 'woocommerce_create_pages', '__return_empty_array', PHP_INT_MAX );
 			}
 		}
 
@@ -642,7 +658,7 @@ if ( ! class_exists( 'Astra_Sites_Importer' ) ) {
 				// Verify Nonce.
 				check_ajax_referer( 'astra-sites', '_ajax_nonce' );
 
-				if ( ! current_user_can( 'edit_posts' ) ) {
+				if ( ! current_user_can( 'manage_options' ) ) {
 					wp_send_json_error( __( "Permission Denied: You don't have permission to import CartFlows flows. Please contact your site administrator.", 'astra-sites' ) );
 				}
 			}
@@ -743,7 +759,7 @@ if ( ! class_exists( 'Astra_Sites_Importer' ) ) {
 					// Verify Nonce.
 					check_ajax_referer( 'astra-sites', '_ajax_nonce' );
 
-					if ( ! current_user_can( 'edit_posts' ) ) {
+					if ( ! current_user_can( 'manage_options' ) ) {
 						wp_send_json_error(
 							__( "Permission denied: You don't have permission to import Cart Abandonment Recovery data. Please contact your site administrator.", 'astra-sites' )
 						);
@@ -823,7 +839,7 @@ if ( ! class_exists( 'Astra_Sites_Importer' ) ) {
 				// Verify Nonce.
 				check_ajax_referer( 'astra-sites', '_ajax_nonce' );
 
-				if ( ! current_user_can( 'edit_posts' ) ) {
+				if ( ! current_user_can( 'manage_options' ) ) {
 					wp_send_json_error(
 						__( "Permission denied: You don't have permission to import LatePoint data. Please contact your site administrator.", 'astra-sites' )
 					);

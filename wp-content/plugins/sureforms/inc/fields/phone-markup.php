@@ -103,7 +103,7 @@ class Phone_Markup extends Base {
 		// Why resolve server-side at all (vs. a browser geo-IP fetch)?
 		// A client-side fetch('https://ipapi.co/json') caused CORS failures, 429 rate
 		// limits on high-traffic sites, and exposed visitor IPs to a third party from the
-		// browser. The server path (CDN header first, then a capped, cached ipapi.co
+		// browser. The server path (CDN header first, then a capped, cached SureForms geo API
 		// lookup in Helper::get_geo_country()) avoids all three.
 		if ( $this->auto_country ) {
 			// Pass the configured default as the fallback so a detection failure
@@ -136,7 +136,7 @@ class Phone_Markup extends Base {
 					class="srfm-input-common srfm-input-<?php echo esc_attr( $this->slug ); ?>"
 					name="<?php echo esc_attr( $this->field_name ); ?>"
 					id="<?php echo esc_attr( $this->unique_slug ); ?>"
-					<?php echo ! empty( $this->aria_described_by ) ? "aria-describedby='" . esc_attr( trim( $this->aria_described_by ) ) . "'" : ''; ?>
+					<?php echo ! empty( $this->aria_described_by ) ? "aria-describedby='" . esc_attr( trim( $this->aria_described_by ) ) . "'" : ''; ?> data-srfm-error-target
 					data-required="<?php echo esc_attr( $this->data_require_attr ); ?>"
 					aria-required="<?php echo esc_attr( $this->data_require_attr ); ?>"
 					default-country="<?php echo esc_attr( $this->default_country ); ?>"
@@ -153,7 +153,7 @@ class Phone_Markup extends Base {
 						<?php } ?>
 					<?php } ?>
 					value="<?php echo esc_attr( $this->default ); ?>"
-					<?php echo wp_kses_post( $this->placeholder_attr ); ?>
+					<?php echo $this->placeholder_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Attribute fragment built with esc_attr() in Base::set_properties() / set_label_as_placeholder(). ?>
 					data-unique="<?php echo esc_attr( $this->aria_unique ); ?>">
 			</div>
 			<div class="srfm-error-wrap">

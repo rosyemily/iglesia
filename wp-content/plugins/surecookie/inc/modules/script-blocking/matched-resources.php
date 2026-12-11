@@ -14,7 +14,7 @@
  * actually served.
  *
  * @package SureCookie\Inc\Modules\ScriptBlocking
- * @since x.x.x
+ * @since 1.5.0
  */
 
 namespace SureCookie\Inc\Modules\ScriptBlocking;
@@ -22,6 +22,7 @@ namespace SureCookie\Inc\Modules\ScriptBlocking;
 use SureCookie\Inc\Functions\Cookie_Identity;
 use SureCookie\Inc\Functions\Get;
 use SureCookie\Inc\Modules\Services\Declared_Cookies;
+use SureCookie\Inc\Modules\Services\Service_Matcher;
 use SureCookie\Inc\Traits\GetInstance;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -31,7 +32,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Matched_Resources
  *
- * @since x.x.x
+ * @since 1.5.0
  */
 class Matched_Resources {
 	use GetInstance;
@@ -64,7 +65,7 @@ class Matched_Resources {
 	/**
 	 * Constructor.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 */
 	private function __construct() {
 		add_filter( 'surecookie_scanned_resources', [ $this, 'merge_into_payload' ] );
@@ -78,14 +79,15 @@ class Matched_Resources {
 	 * Called on every match, not only on the ones that end up parked, so a
 	 * resource an admin has already excluded still has a row to switch back.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @param string $kind     Resource kind ('script'|'iframe').
 	 * @param string $subject  Resource URL, or the pattern that matched.
 	 * @param string $service  Matched service key.
 	 * @param string $category Category the pattern resolved to.
+	 * @param string $via      How the pattern matched: 'content' for an inline body, 'src' otherwise.
 	 * @return void
 	 */
-	public function record( string $kind, string $subject, string $service, string $category ): void {
+	public function record( string $kind, string $subject, string $service, string $category, string $via = 'src' ): void {
 		$kind = $kind === 'iframe' ? 'iframe' : 'script';
 
 		// A custom rule already has a row of its own, so it is not news here.
@@ -100,18 +102,23 @@ class Matched_Resources {
 			return;
 		}
 
-		$pattern = $this->host_of( $subject );
-		if ( $pattern === '' || $this->is_first_party( $pattern ) ) {
+		$pattern = self::host_of( $subject );
+		if ( $pattern === '' || self::is_first_party( $pattern ) ) {
 			return;
 		}
 
-		if ( isset( $this->seen[ $kind ][ $pattern ] ) ) {
+		// Provenance only ever strengthens, so a page carrying both an inline
+		// mention and the real <script src> does not depend on tag order.
+		$via  = $via === 'content' ? 'content' : 'src';
+		$seen = $this->seen[ $kind ][ $pattern ]['via'] ?? null;
+		if ( $seen === 'src' || $seen === $via ) {
 			return;
 		}
 
 		$this->seen[ $kind ][ $pattern ] = [
 			'service'  => $service,
 			'category' => $category,
+			'via'      => $via,
 		];
 
 		$this->dirty = true;
@@ -120,16 +127,17 @@ class Matched_Resources {
 	/**
 	 * Add a row for every matched pattern the scan does not already cover.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @param mixed $resources Scanned-resources payload.
 	 * @return mixed
 	 */
-	public function merge_into_payload( $resources ) {
+	public function merge_into_payload( $resources = null ) {
 		if ( ! is_array( $resources ) ) {
 			return $resources;
 		}
 
 		$stored = $this->stored();
+		$owners = ! empty( $stored['script'] ) || ! empty( $stored['iframe'] ) ? $this->catalog_host_owners() : [];
 
 		foreach ( [
 			'script' => 'scripts',
@@ -156,7 +164,7 @@ class Matched_Resources {
 					'url'          => '',
 					'category'     => (string) ( $entry['category'] ?? 'uncategorized' ),
 					'source'       => 'catalog',
-					'service_slug' => (string) ( $entry['service'] ?? '' ),
+					'service_slug' => self::current_owner( $pattern, (string) ( $entry['service'] ?? '' ), $owners ),
 				];
 			}
 
@@ -174,11 +182,11 @@ class Matched_Resources {
 	 * missing from All Cookies and from the public cookie policy even though the
 	 * site demonstrably loads that service once a visitor consents.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @param mixed $cookies Cookies grouped by category id.
 	 * @return mixed
 	 */
-	public function merge_declared_cookies( $cookies ) {
+	public function merge_declared_cookies( $cookies = null ) {
 		if ( ! is_array( $cookies ) ) {
 			return $cookies;
 		}
@@ -211,7 +219,10 @@ class Matched_Resources {
 					continue;
 				}
 
-				$seen[ $key ]           = true;
+				$seen[ $key ] = true;
+				// Never written back, so the endpoints that edit the stored option
+				// cannot find this row: the admin table reads it to explain why.
+				$row['synthesized']     = true;
 				$cookies[ $category ][] = $row;
 			}
 		}
@@ -220,34 +231,12 @@ class Matched_Resources {
 	}
 
 	/**
-	 * Distinct catalog service keys recorded on this site.
-	 *
-	 * @since x.x.x
-	 * @return array<int, string>
-	 */
-	private function matched_services(): array {
-		$services = [];
-
-		foreach ( $this->stored() as $patterns ) {
-			foreach ( $patterns as $entry ) {
-				$service = (string) ( $entry['service'] ?? '' );
-				// Scan-detected rows carry their own cookies already.
-				if ( $service !== '' && strncmp( $service, 'scan_', 5 ) !== 0 ) {
-					$services[ $service ] = true;
-				}
-			}
-		}
-
-		return array_keys( $services );
-	}
-
-	/**
 	 * Persist anything new this request saw.
 	 *
 	 * Writes only when a pattern is genuinely new, so a settled site stops
 	 * touching the option entirely after the first few page views.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @return void
 	 */
 	public function flush(): void {
@@ -258,13 +247,28 @@ class Matched_Resources {
 		$this->dirty = false;
 		$stored      = $this->stored();
 		$changed     = false;
+		$owners      = null;
 
 		foreach ( $this->seen as $kind => $patterns ) {
 			foreach ( $patterns as $pattern => $entry ) {
 				if ( isset( $stored[ $kind ][ $pattern ] ) ) {
-					continue;
-				}
-				if ( count( $stored[ $kind ] ?? [] ) >= self::MAX_PER_KIND ) {
+					// Only a src sighting rewrites an entry, and then only to raise provenance
+					// from content or to repair a service the catalog has since moved off this
+					// host. Provenance never falls: withdrawing a cookie the site really sets is
+					// the worse error, and a row stored before this option carried `via` is a real load.
+					$was     = $stored[ $kind ][ $pattern ];
+					$service = (string) ( $was['service'] ?? '' );
+					$rewrite = 'src' === $entry['via'] && 'content' === ( $was['via'] ?? '' );
+
+					if ( ! $rewrite && 'src' === $entry['via'] && $service !== $entry['service'] ) {
+						$owners  = $owners ?? $this->catalog_host_owners();
+						$rewrite = self::current_owner( $pattern, $service, $owners ) !== $service;
+					}
+
+					if ( ! $rewrite ) {
+						continue;
+					}
+				} elseif ( count( $stored[ $kind ] ?? [] ) >= self::MAX_PER_KIND ) {
 					break;
 				}
 
@@ -279,19 +283,158 @@ class Matched_Resources {
 	}
 
 	/**
+	 * Current catalog services grouped by their host claims.
+	 *
+	 * @since 1.9.0
+	 * @return array<string, array<string, true>>
+	 */
+	private function catalog_host_owners(): array {
+		$owners = [];
+		foreach ( Service_Matcher::get_instance()->get_service_patterns() as $service => $patterns ) {
+			foreach ( $patterns as $pattern ) {
+				$host = Entry_Match::without_www( Entry_Match::parts( $pattern )['host'] );
+				if ( $host !== '' ) {
+					$owners[ $host ][ $service ] = true;
+				}
+			}
+		}
+		return $owners;
+	}
+
+	/**
+	 * Retain a valid owner, or use an unambiguous current replacement.
+	 *
+	 * @since 1.9.0
+	 * @param string                             $host Recorded resource host.
+	 * @param string                             $previous Previously recorded service.
+	 * @param array<string, array<string, true>> $owners Current catalog host claims.
+	 * @return string Service slug, or empty when a replacement is ambiguous.
+	 */
+	private static function current_owner( string $host, string $previous, array $owners ): string {
+		$candidates = [];
+		$host       = Entry_Match::without_www( strtolower( $host ) );
+		do {
+			$candidates += $owners[ $host ] ?? [];
+			$dot         = strpos( $host, '.' );
+			$host        = $dot === false ? '' : substr( $host, $dot + 1 );
+		} while ( $host !== '' );
+
+		if ( empty( $candidates ) || isset( $candidates[ $previous ] ) ) {
+			return $previous;
+		}
+		return count( $candidates ) === 1 ? (string) array_key_first( $candidates ) : '';
+	}
+
+	/**
+	 * Drop what this site recorded for one service.
+	 *
+	 * The ledger is evidence, and it is append-only, so an entry outlives the tag
+	 * that produced it and keeps declaring its cookies (#1141). Discarding one
+	 * service's evidence is self-correcting in the safe direction: if the resource
+	 * is genuinely gone nothing re-records it, and if it still loads the next page
+	 * view that serves it writes the entry back and the policy is accurate again.
+	 * Scoped to one service because wiping the ledger also erases rows that are a
+	 * gated embed's only admin row, and flips the blocking-state telemetry.
+	 *
+	 * @since 1.5.1
+	 * @param string $service Catalog service key.
+	 * @return int Entries dropped.
+	 */
+	public function forget_service( string $service ): int {
+		if ( $service === '' ) {
+			return 0;
+		}
+
+		$stored  = $this->stored();
+		$dropped = 0;
+
+		foreach ( $stored as $kind => $patterns ) {
+			foreach ( $patterns as $pattern => $entry ) {
+				if ( (string) ( $entry['service'] ?? '' ) === $service ) {
+					unset( $stored[ $kind ][ $pattern ], $this->seen[ $kind ][ $pattern ] );
+					++$dropped;
+				}
+			}
+		}
+
+		if ( $dropped === 0 ) {
+			return 0;
+		}
+
+		// An option holding two empty kinds is not the same as no option: analytics
+		// reads a present-but-empty ledger as "blocking is inert on a site with
+		// trackers". Having discarded the evidence, the honest answer is unknown.
+		if ( empty( $stored['script'] ) && empty( $stored['iframe'] ) ) {
+			delete_option( self::OPTION );
+		} else {
+			update_option( self::OPTION, $stored, false );
+		}
+
+		return $dropped;
+	}
+
+	/**
+	 * Distinct catalog service keys recorded on this site.
+	 *
+	 * @since 1.5.0
+	 * @return array<int, string>
+	 */
+	private function matched_services(): array {
+		$services = [];
+
+		foreach ( $this->stored() as $patterns ) {
+			foreach ( $patterns as $entry ) {
+				$service = (string) ( $entry['service'] ?? '' );
+				// Scan rows carry their own cookies already, and a body that merely
+				// names a host is evidence for blocking, not that the site loads it.
+				if ( $service === '' || strncmp( $service, 'scan_', 5 ) === 0 || ( $entry['via'] ?? 'src' ) === 'content' ) {
+					continue;
+				}
+
+				$services[ $service ] = true;
+			}
+		}
+
+		return array_keys( $services );
+	}
+
+	/**
+	 * Whether a resource URL stays on this site.
+	 *
+	 * The public form of the host test, for callers holding a URL rather than a
+	 * host: a relative or root-relative src names no host, so it is this site by
+	 * definition. An empty subject is not - an unresolved src must stay gated.
+	 *
+	 * @since 1.8.0
+	 * @param string $url Resource URL.
+	 * @return bool
+	 */
+	public static function is_first_party_url( string $url ): bool {
+		$url = trim( $url );
+
+		if ( $url === '' ) {
+			return false;
+		}
+
+		$host = self::host_of( $url );
+
+		return $host === '' || self::is_first_party( $host );
+	}
+
+	/**
 	 * Whether a host belongs to this site.
 	 *
 	 * Presto's self-hosted and audio providers resolve to a local file, and a
 	 * first-party host recorded as a resource can be always-loaded by an admin,
 	 * which would exempt every same-host resource on the site.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @param string $host Lowercased host.
 	 * @return bool
 	 */
-	private function is_first_party( string $host ): bool {
-		$site = self::without_www( strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) ) );
-		$host = self::without_www( $host );
+	private static function is_first_party( string $host ): bool {
+		$site = Blocker::without_www( strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) ) );
+		$host = Blocker::without_www( $host );
 
 		if ( $site === '' ) {
 			return false;
@@ -301,33 +444,22 @@ class Matched_Resources {
 	}
 
 	/**
-	 * Drop a leading `www.` so the site host and a resource host compare alike.
-	 *
-	 * @since x.x.x
-	 * @param string $host Lowercased host.
-	 * @return string
-	 */
-	private static function without_www( string $host ): string {
-		return strncmp( $host, 'www.', 4 ) === 0 ? substr( $host, 4 ) : $host;
-	}
-
-	/**
 	 * Host of a resource URL, or of a bare pattern.
 	 *
 	 * Recording the host rather than the catalog pattern keeps the row honest:
 	 * it names what this site actually contacted, which is also the value the
 	 * admin UI writes an exclusion or override against.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @param string $subject Resource URL, or a bare blocking pattern.
 	 * @return string Lowercased host, or '' when there is none to record.
 	 */
-	private function host_of( string $subject ): string {
+	private static function host_of( string $subject ): string {
 		$subject = trim( $subject );
 
 		// A data: URI names no host, and a root-relative path is first-party.
 		if ( $subject === '' || stripos( $subject, 'data:' ) === 0 || strpos( $subject, '/' ) === 0 ) {
-			return strpos( $subject, '//' ) === 0 ? $this->host_of( 'https:' . $subject ) : '';
+			return strpos( $subject, '//' ) === 0 ? self::host_of( 'https:' . $subject ) : '';
 		}
 
 		if ( strpos( $subject, '://' ) === false ) {
@@ -342,7 +474,7 @@ class Matched_Resources {
 	/**
 	 * The stored set, normalised to both kinds.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @return array<string, array<string, array<string, string>>>
 	 */
 	private function stored(): array {

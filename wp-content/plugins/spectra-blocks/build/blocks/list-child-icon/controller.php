@@ -18,14 +18,16 @@ $flip_for_rtl = ( isset( $attributes['flipForRTL'] ) && true === $attributes['fl
 	: ( $block->context['spectra/list/flipForRTL'] ?? false );
 $item_index   = $attributes['index'] ?? $block->context['spectra/list-child-item/index'] ?? 1;
 
-// Define text and background colors with three-level inheritance: Icon > List-child-item > List.
-$text_color = $attributes['textColor'] ??
-	$block->context['spectra/list-child-item/textColor'] ??
-	$block->context['spectra/list/textColor'] ?? '';
-
-$text_color_hover = $attributes['textColorHover'] ??
-	$block->context['spectra/list-child-item/textColorHover'] ??
-	$block->context['spectra/list/textColorHover'] ?? '';
+/*
+ * Colour is not resolved here.
+ *
+ * A three-level inheritance — icon, then list-child-item, then list — used to be
+ * computed at this point and then never read: `$config` below takes the icon's
+ * own `textColor` attribute, and both parents are DOM ancestors, so the cascade
+ * delivers their colour and their per-device colour with it. Copying a parent's
+ * value onto the icon would paint an explicit colour and stop that inheritance,
+ * which is exactly what the editor did until it was aligned with this file.
+ */
 
 $background_color                = $attributes['backgroundColor'] ?? '';
 $background_color_hover          = $attributes['backgroundColorHover'] ?? '';
@@ -138,10 +140,12 @@ if ( 'ordered' === $list_type ) {
 // Set the attributes with fallback if required.
 $icon = 'ordered' === $list_type ? null : $icon_name;
 
-// Set the default props required for the icon.
+// Set the default props required for the icon. A list's icon is its marker, decoration a
+// screen reader skips: the item's words are what it reads.
 $icon_props = array(
-	'focusable' => 'false',
-	'style'     => array(
+	'focusable'   => 'false',
+	'aria-hidden' => 'true',
+	'style'       => array(
 		'transform' => ! empty( $rotation ) ? 'rotate(' . $rotation . 'deg)' : '',
 	),
 );
@@ -151,6 +155,13 @@ $custom_classes = array(
 	'spectra-list-icon',
 	'spectra-list-icon-' . $list_type,
 );
+
+// An icon setting the owner gave this one item. On a converted list (`spectra-no-list-icon`)
+// Spectra then draws this item's marker and the page's own steps aside for this item alone;
+// the other items keep the page's (converted/_list.scss). render.js mirrors it.
+if ( BlockAttributes::has_icon_setting( $attributes ) ) {
+	$custom_classes[] = 'spectra-list-icon-own';
+}
 
 // Style and class configurations.
 $config = array(

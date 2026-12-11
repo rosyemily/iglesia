@@ -21,6 +21,21 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Sanitize {
 	/**
+	 * The subject half of a classifier non-answer: the sentence is about the
+	 * cookie's purpose.
+	 *
+	 * @since 1.8.0
+	 */
+	private const PURPOSE_SUBJECT = '/\bpurposes?\b/i';
+
+	/**
+	 * The admission half: the sentence states the purpose is not known.
+	 *
+	 * @since 1.8.0
+	 */
+	private const PURPOSE_UNRESOLVED = '/\b(?:unclear|unknown|unspecified|undetermined|not (?:clearly )?(?:defined|specified|determined|known|established)|cannot be (?:determined|identified|established|ascertained)|could not be determined|unable to determine)\b/i';
+
+	/**
 	 * Sanitize text
 	 * if the value after sanitize_text is empty, return the default value
 	 *
@@ -99,69 +114,6 @@ class Sanitize {
 		}
 
 		return self::normalize_rich_text_whitespace( wp_kses_post( $value ) );
-	}
-
-	/**
-	 * Normalize non-breaking spaces in rich-text text nodes without changing attributes.
-	 *
-	 * @param string $value Sanitized rich-text HTML.
-	 * @return string
-	 */
-	private static function normalize_rich_text_whitespace( string $value ): string {
-		$result = '';
-		$text   = '';
-		$in_tag = false;
-		$quote  = null;
-		$length = strlen( $value );
-
-		for ( $index = 0; $index < $length; $index++ ) {
-			$char = $value[ $index ];
-
-			if ( ! $in_tag ) {
-				if ( $char === '<' ) {
-					$result .= self::normalize_rich_text_segment( $text ) . $char;
-					$text    = '';
-					$in_tag  = true;
-				} else {
-					$text .= $char;
-				}
-				continue;
-			}
-
-			$result .= $char;
-			if ( $quote !== null ) {
-				if ( $char === $quote ) {
-					$quote = null;
-				}
-				continue;
-			}
-
-			if ( $char === '"' || $char === "'" ) {
-				$quote = $char;
-			} elseif ( $char === '>' ) {
-				$in_tag = false;
-			}
-		}
-
-		return $result . self::normalize_rich_text_segment( $text );
-	}
-
-	/**
-	 * Normalize NBSP variants inside one text segment.
-	 *
-	 * @param string $value Plain-text segment from sanitized rich text.
-	 * @return string
-	 */
-	private static function normalize_rich_text_segment( string $value ): string {
-		$value = str_replace( "\xC2\xA0", ' ', $value );
-
-		return preg_replace_callback(
-			'/&(?:nbsp|#0*160|#x0*a0);/i',
-			static function () {
-				return ' ';
-			},
-			$value
-		) ?? $value;
 	}
 
 	/**
@@ -281,6 +233,85 @@ class Sanitize {
 	 */
 	public static function boolean( $value ) {
 		return (bool) $value;
+	}
+
+	/**
+	 * Read an untrusted leaf as a string, refusing non-scalars.
+	 *
+	 * Casting an array leaf yields the literal "Array", which then becomes live
+	 * data; '' lets the caller's own empty check drop it instead.
+	 *
+	 * @param mixed $value Leaf value.
+	 *
+	 * @since 1.5.0
+	 * @return string
+	 */
+	public static function scalar( $value ): string {
+		return is_scalar( $value ) ? (string) $value : '';
+	}
+
+	/**
+	 * Whether a value renders as nothing: not a string, empty, ASCII or Unicode
+	 * spaces, or invisible format characters.
+	 *
+	 * Visible copy is the test, not `=== ''`: a label of U+00A0 or U+200B survives
+	 * trim() and renders as a gap, which is how a nameless button (#957, #1421) and
+	 * a "would connect to ." placeholder (#1429) each reached visitors.
+	 *
+	 * @param mixed $value Value to test.
+	 *
+	 * @since 1.7.0
+	 * @return bool
+	 */
+	public static function is_blank( $value ): bool {
+		return ! is_string( $value ) || preg_match( '/^[\s\p{Z}\p{Cf}]*$/u', $value ) === 1;
+	}
+
+	/**
+	 * Sanitize a scanned vendor name. A classifier placeholder such as "null" names no vendor.
+	 *
+	 * @param mixed $value Raw vendor.
+	 *
+	 * @since 1.6.1
+	 * @return string The vendor, or '' when there is none.
+	 */
+	public static function vendor( $value ): string {
+		$vendor = is_string( $value ) ? trim( sanitize_text_field( $value ) ) : '';
+
+		return in_array( strtolower( $vendor ), [ 'null', 'none', 'unknown', 'n/a', 'undefined' ], true ) ? '' : $vendor;
+	}
+
+	/**
+	 * Sanitize a scanned cookie purpose. Classifier filler that only admits the
+	 * purpose is unknown describes nothing, so it names no purpose.
+	 *
+	 * The scan API sends the canonical's AI-written sentence with no confidence
+	 * score, so the admission itself is the only signal: "The specific purpose of
+	 * this cookie is unclear based on the provided information" reached visitors
+	 * as a published purpose (#1462). Both halves must match, and in the SAME
+	 * sentence: the subject alone would catch "Used for advertising purposes",
+	 * the admission alone "Stores an unspecified visitor id", and matching them
+	 * across a whole string drops a real purpose whose admission is about some
+	 * other attribute ("Used for analytics purposes. The vendor is unknown.").
+	 * Blank beats a neutral line: the policy dashes the cell, the admin field
+	 * reads as unfilled, and the catalog may still fill it.
+	 *
+	 * @param mixed $value Raw purpose.
+	 *
+	 * @since 1.8.0
+	 * @return string The purpose, or '' when it states none.
+	 */
+	public static function purpose( $value ): string {
+		$purpose = is_string( $value ) ? trim( $value ) : '';
+
+		foreach ( (array) preg_split( '/(?<=[.;!?])\s+/', $purpose ) as $sentence ) {
+			if ( preg_match( self::PURPOSE_SUBJECT, (string) $sentence ) === 1
+				&& preg_match( self::PURPOSE_UNRESOLVED, (string) $sentence ) === 1 ) {
+				return '';
+			}
+		}
+
+		return $purpose;
 	}
 
 	/**
@@ -406,10 +437,78 @@ class Sanitize {
 		$sanitized_settings = Get::option( SURECOOKIE_SETTINGS_OPTION, [], 'array' );
 
 		foreach ( $data as $key => $value ) {
+			// Same rule as the REST patch: a wrong-shaped array value is dropped, never coerced to [].
+			if ( ! Settings::accepts_value( $key, $value ) ) {
+				continue;
+			}
+
 			$sanitized_settings[ $key ] = Settings::get_cleaned_value( $key, $value );
 		}
 
 		return $sanitized_settings;
+	}
+
+	/**
+	 * Normalize non-breaking spaces in rich-text text nodes without changing attributes.
+	 *
+	 * @param string $value Sanitized rich-text HTML.
+	 * @return string
+	 */
+	private static function normalize_rich_text_whitespace( string $value ): string {
+		$result = '';
+		$text   = '';
+		$in_tag = false;
+		$quote  = null;
+		$length = strlen( $value );
+
+		for ( $index = 0; $index < $length; $index++ ) {
+			$char = $value[ $index ];
+
+			if ( ! $in_tag ) {
+				if ( $char === '<' ) {
+					$result .= self::normalize_rich_text_segment( $text ) . $char;
+					$text    = '';
+					$in_tag  = true;
+				} else {
+					$text .= $char;
+				}
+				continue;
+			}
+
+			$result .= $char;
+			if ( $quote !== null ) {
+				if ( $char === $quote ) {
+					$quote = null;
+				}
+				continue;
+			}
+
+			if ( $char === '"' || $char === "'" ) {
+				$quote = $char;
+			} elseif ( $char === '>' ) {
+				$in_tag = false;
+			}
+		}
+
+		return $result . self::normalize_rich_text_segment( $text );
+	}
+
+	/**
+	 * Normalize NBSP variants inside one text segment.
+	 *
+	 * @param string $value Plain-text segment from sanitized rich text.
+	 * @return string
+	 */
+	private static function normalize_rich_text_segment( string $value ): string {
+		$value = str_replace( "\xC2\xA0", ' ', $value );
+
+		return preg_replace_callback(
+			'/&(?:nbsp|#0*160|#x0*a0);/i',
+			static function () {
+				return ' ';
+			},
+			$value
+		) ?? $value;
 	}
 
 	/**
@@ -429,7 +528,10 @@ class Sanitize {
 
 		$response = [];
 		foreach ( $data_array as $key => $data ) {
-			if ( Validate::array( $data ) ) {
+			// is_array, not Validate::array: the latter returns the array, so an empty
+			// one is falsy and the branch below would flatten it to '', turning a blank
+			// row into a scalar that consumers then index into.
+			if ( is_array( $data ) ) {
 				$response[ $key ] = self::sanitize_array_recursive( $data, $rich_keys );
 			} elseif ( is_string( $data ) && in_array( $key, $rich_keys, true ) ) {
 				$response[ $key ] = wp_kses_post( $data );

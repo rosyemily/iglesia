@@ -24,7 +24,7 @@ abstract class Abilities implements IntegrationInterface {
 	 *
 	 * @var string
 	 */
-	protected const ABILITY_NAMESPACE = 'wpforms';
+	public const ABILITY_NAMESPACE = 'wpforms';
 
 	/**
 	 * Category slug for WPForms abilities.
@@ -551,9 +551,9 @@ abstract class Abilities implements IntegrationInterface {
 	/**
 	 * Determine whether write abilities are enabled.
 	 *
-	 * Reads the AiMcp::SETTING_KEY key from the shared wpforms_settings option
-	 * as the default, then runs it through the `wpforms_integrations_abilities_allow_write`
-	 * filter so developers can still override programmatically in either direction.
+	 * Uses AiMcp::is_write_enabled() as the default, then runs it through the
+	 * `wpforms_integrations_abilities_allow_write` filter so developers can still
+	 * override programmatically in either direction.
 	 *
 	 * @since 1.10.2
 	 *
@@ -561,7 +561,7 @@ abstract class Abilities implements IntegrationInterface {
 	 */
 	protected function write_enabled(): bool {
 
-		$default = (bool) wpforms_setting( AiMcpIntegration::SETTING_KEY );
+		$default = AiMcpIntegration::is_write_enabled();
 
 		/**
 		 * Filters whether the WPForms write abilities are enabled.
@@ -570,7 +570,8 @@ abstract class Abilities implements IntegrationInterface {
 		 *
 		 * @param bool $enabled Whether writes are enabled. Default is the value of
 		 *                      the AiMcp::SETTING_KEY key inside the shared
-		 *                      `wpforms_settings` option (false if absent).
+		 *                      `wpforms_settings` option (true if the key was never
+		 *                      saved, false if it was saved empty).
 		 */
 		return (bool) apply_filters( 'wpforms_integrations_abilities_allow_write', $default );
 	}
@@ -597,10 +598,20 @@ abstract class Abilities implements IntegrationInterface {
 	private function check_write_gate() {
 
 		if ( ! $this->write_enabled() ) {
+			$settings_url = admin_url( 'admin.php?page=wpforms-tools&view=ai-mcp' );
+
 			return new WP_Error(
 				'wpforms_writes_disabled',
-				__( 'Form write abilities are disabled.', 'wpforms-lite' ),
-				[ 'status' => 403 ]
+				sprintf(
+					/* translators: %1$s - name of the setting, %2$s - URL of the WPForms → Tools → AI MCP admin page. */
+					__( 'Form write abilities are disabled. To enable them, go to WPForms → Tools → AI MCP and turn on "%1$s": %2$s', 'wpforms-lite' ),
+					__( 'Enable MCP Write Access', 'wpforms-lite' ),
+					$settings_url
+				),
+				[
+					'status'       => 403,
+					'settings_url' => $settings_url,
+				]
 			);
 		}
 
@@ -739,8 +750,7 @@ abstract class Abilities implements IntegrationInterface {
 				'execute_callback'    => [ $this, 'ability_describe_editing_schema' ],
 				'permission_callback' => [ $this, 'check_view_forms_permission' ],
 				'input_schema'        => [
-					'type'       => 'object',
-					'properties' => [],
+					'type' => 'object',
 				],
 				'output_schema'       => [
 					'type'       => 'object',

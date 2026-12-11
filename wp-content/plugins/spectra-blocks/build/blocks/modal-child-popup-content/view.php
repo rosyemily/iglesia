@@ -12,11 +12,11 @@ use SpectraBlocks\Helpers\HtmlSanitizer;
 
 ?>
 <div
-	<?php echo wp_kses_data( $wrapper_attributes ); ?>
+	<?php echo spectra_blocks_esc_attributes( $wrapper_attributes ); ?>
 >
 	<?php
 		// Render the background video element if needed.
-		Renderer::background_video( $background );
+		Renderer::background_video( $background, Renderer::video_on_every_band( $attributes ) );
 		HtmlSanitizer::render( $content );
 	?>
 </div>

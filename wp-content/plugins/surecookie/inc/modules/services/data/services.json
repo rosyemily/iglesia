@@ -1,7 +1,7 @@
 {
     "_meta": {
         "note": "Unified catalog floor: one entry per service with blocking patterns AND declared cookies. Offline/day-1 fallback; the remote services.json wins per slug. Each cookie keeps its own category.",
-        "version": 2
+        "version": 3
     },
     "ab-tasty": {
         "label": "AB Tasty",
@@ -62,6 +62,9 @@
         "label": "Adobe Analytics",
         "description": "Enterprise web analytics.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -77,6 +80,9 @@
         "label": "Adobe Fonts (Typekit)",
         "description": "Loads Adobe (Typekit) web fonts.",
         "category": "functional",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -103,6 +109,9 @@
         "label": "Amazon Ads",
         "description": "Amazon advertising and retargeting.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -118,6 +127,9 @@
         "label": "Amplitude",
         "description": "Product and behavioral analytics.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -144,6 +156,9 @@
         "label": "Authorize.net",
         "description": "Payment gateway and fraud detection.",
         "category": "essential",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -183,6 +198,9 @@
         "label": "Braintree",
         "description": "PayPal-owned payment processing.",
         "category": "essential",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -210,6 +228,9 @@
         "label": "Brightcove",
         "description": "Video hosting and player.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -240,10 +261,11 @@
         "category": "functional",
         "pro": true,
         "patterns": {
-            "scripts": [
+            "scripts": [],
+            "iframes": [],
+            "styles": [
                 "fonts.bunny.net"
-            ],
-            "iframes": []
+            ]
         },
         "cookies": []
     },
@@ -283,6 +305,9 @@
         "label": "Calendly",
         "description": "Meeting scheduling and booking.",
         "category": "functional",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -298,6 +323,9 @@
         "label": "Campaign Manager 360 (Google)",
         "description": "Google ad campaign measurement.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "gcm_compatible": true,
         "patterns": {
@@ -327,6 +355,9 @@
         "label": "cdnjs (Cloudflare CDN)",
         "description": "Cloudflare open-source library CDN.",
         "category": "essential",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -353,6 +384,9 @@
         "label": "Microsoft Clarity",
         "description": "Microsoft heatmaps and session replay.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -418,6 +452,10 @@
         "label": "Cloudflare Web Analytics",
         "description": "Privacy-first web analytics.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
+        "cookieless": true,
         "pro": true,
         "patterns": {
             "scripts": [
@@ -431,6 +469,9 @@
         "label": "Cloudflare Turnstile",
         "description": "Privacy-friendly bot protection.",
         "category": "essential",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -485,6 +526,9 @@
         "label": "Crazy Egg",
         "description": "Heatmaps and A/B testing.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -528,10 +572,12 @@
         "pro": true,
         "patterns": {
             "scripts": [
-                "api.dmcdn.net"
+                "api.dmcdn.net",
+                "geo.dailymotion.com"
             ],
             "iframes": [
-                "dailymotion.com/embed"
+                "dailymotion.com/embed",
+                "geo.dailymotion.com"
             ]
         },
         "cookies": []
@@ -540,6 +586,9 @@
         "label": "Display & Video 360 (Google)",
         "description": "Google programmatic display ads.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "gcm_compatible": true,
         "patterns": {
@@ -555,6 +604,9 @@
         "label": "Disqus",
         "description": "Embedded comment threads.",
         "category": "functional",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -570,8 +622,10 @@
         "label": "DoubleClick (Google)",
         "description": "Google ad serving and retargeting.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
-        "gcm_compatible": true,
         "patterns": {
             "scripts": [
                 "stats.g.doubleclick.net",
@@ -657,6 +711,9 @@
         "label": "Facebook Embeds",
         "description": "Embeds Facebook posts and videos.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [],
@@ -670,6 +727,9 @@
         "label": "Facebook Pixel",
         "description": "Meta ad conversion tracking.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -713,6 +773,7 @@
         "label": "Fathom Analytics",
         "description": "Privacy-friendly website analytics.",
         "category": "analytics",
+        "cookieless": true,
         "pro": true,
         "patterns": {
             "scripts": [
@@ -726,6 +787,9 @@
         "label": "Firebase Analytics (Google)",
         "description": "Google app and web analytics.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "gcm_compatible": true,
         "patterns": {
@@ -741,6 +805,9 @@
         "label": "Floodlight (Google)",
         "description": "Google conversion and remarketing tags.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "gcm_compatible": true,
         "patterns": {
@@ -783,6 +850,9 @@
         "label": "FullStory",
         "description": "Session replay and analytics.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -809,6 +879,9 @@
         "label": "Google Sign-In",
         "description": "Google Sign-In authentication.",
         "category": "functional",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -824,6 +897,9 @@
         "label": "Google Ad Manager",
         "description": "Google ad serving platform.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "gcm_compatible": true,
         "patterns": {
@@ -836,10 +912,30 @@
         },
         "cookies": []
     },
+    "google-ad-serving": {
+        "label": "Google Ad Serving",
+        "description": "Serves Google ads and reads the Consent Mode signal.",
+        "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
+        "pro": true,
+        "gcm_compatible": true,
+        "patterns": {
+            "scripts": [
+                "adservice.google.com"
+            ],
+            "iframes": []
+        },
+        "cookies": []
+    },
     "google-ads": {
         "label": "Google Ads",
         "description": "Google Ads conversion and remarketing.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "gcm_compatible": true,
         "patterns": {
@@ -902,6 +998,9 @@
         "label": "Google AdSense",
         "description": "Google display ads.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "gcm_compatible": true,
         "patterns": {
@@ -918,13 +1017,14 @@
         "label": "Google Analytics",
         "description": "Website traffic and audience analytics.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": false,
         "gcm_compatible": true,
         "patterns": {
             "scripts": [
-                "google-analytics.com/analytics.js",
-                "googletagmanager.com/gtag/js",
-                "google-analytics.com/ga.js"
+                "googletagmanager.com/gtag/js"
             ],
             "iframes": []
         },
@@ -998,14 +1098,18 @@
         "label": "Google Fonts",
         "description": "Loads Google web fonts.",
         "category": "functional",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
-        "gcm_compatible": true,
+        "gcm_compatible": false,
         "patterns": {
-            "scripts": [
+            "scripts": [],
+            "iframes": [],
+            "styles": [
                 "fonts.googleapis.com",
                 "fonts.gstatic.com"
-            ],
-            "iframes": []
+            ]
         },
         "cookies": []
     },
@@ -1013,6 +1117,9 @@
         "label": "Google Hosted Libraries",
         "description": "Google-hosted JavaScript libraries.",
         "category": "essential",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1026,9 +1133,14 @@
         "label": "Google Maps",
         "description": "Embeds interactive Google Maps.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": false,
         "patterns": {
-            "scripts": [],
+            "scripts": [
+                "maps.googleapis.com"
+            ],
             "iframes": [
                 "google.com/maps/embed",
                 "maps.google.com/maps"
@@ -1059,6 +1171,9 @@
         "label": "Google Pay",
         "description": "Google Pay checkout button.",
         "category": "essential",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1072,13 +1187,18 @@
         "label": "Google Tag Manager",
         "description": "Deploys and manages marketing tags.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "gcm_compatible": true,
         "patterns": {
             "scripts": [
                 "googletagmanager.com/gtm.js"
             ],
-            "iframes": []
+            "iframes": [
+                "googletagmanager.com/ns.html"
+            ]
         },
         "cookies": [
             {
@@ -1120,6 +1240,9 @@
         "label": "Heap",
         "description": "Automatic product analytics.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1197,6 +1320,9 @@
         "label": "HubSpot",
         "description": "CRM, marketing, and analytics.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1204,7 +1330,15 @@
                 "js.hs-analytics.net",
                 "js.hsforms.net",
                 "js.hscollectedforms.net",
-                "track.hubspot.com"
+                "track.hubspot.com",
+                "hs-scripts.com",
+                "hs-analytics.net",
+                "hs-banner.com",
+                "hscollectedforms.net",
+                "hsforms.net",
+                "hsforms.com",
+                "usemessages.com",
+                "track-eu1.hubspot.com"
             ],
             "iframes": []
         },
@@ -1266,6 +1400,9 @@
         "label": "Instagram",
         "description": "Embeds Instagram posts.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1284,6 +1421,9 @@
         "label": "Intercom",
         "description": "Customer messaging and support.",
         "category": "functional",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1379,6 +1519,9 @@
         "label": "JW Player",
         "description": "Video hosting and player.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1435,6 +1578,9 @@
         "label": "Klaviyo",
         "description": "Ecommerce email and SMS marketing.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1448,6 +1594,9 @@
         "label": "LinkedIn Insight Tag",
         "description": "LinkedIn ad conversion tracking.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1548,6 +1697,9 @@
         "label": "Loom",
         "description": "Embeds Loom video recordings.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [],
@@ -1588,6 +1740,9 @@
         "label": "Mailchimp",
         "description": "Email marketing and automation.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1684,6 +1839,9 @@
         "label": "Microsoft Advertising (Bing Ads)",
         "description": "Bing Ads conversion tracking.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1697,6 +1855,9 @@
         "label": "Mixpanel",
         "description": "Product and event analytics.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1736,6 +1897,9 @@
         "label": "New Relic",
         "description": "Application performance monitoring.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1788,6 +1952,9 @@
         "label": "OneSignal",
         "description": "Web push notifications.",
         "category": "functional",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1827,6 +1994,9 @@
         "label": "Optimizely",
         "description": "Experimentation and A/B testing.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1853,6 +2023,9 @@
         "label": "OptinMonster",
         "description": "Lead generation and popups.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1905,6 +2078,9 @@
         "label": "PayPal",
         "description": "PayPal payments and checkout.",
         "category": "essential",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1919,6 +2095,9 @@
         "label": "Pinterest Tag",
         "description": "Pinterest ad conversion tracking.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -1965,6 +2144,7 @@
         "label": "Plausible Analytics",
         "description": "Lightweight privacy-friendly analytics.",
         "category": "analytics",
+        "cookieless": true,
         "pro": true,
         "patterns": {
             "scripts": [
@@ -2074,8 +2254,11 @@
         "label": "Google reCAPTCHA",
         "description": "Google bot and spam protection.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": false,
-        "gcm_compatible": true,
+        "gcm_compatible": false,
         "patterns": {
             "scripts": [
                 "google.com/recaptcha",
@@ -2101,6 +2284,9 @@
         "label": "Reddit Ads",
         "description": "Reddit ad conversion tracking.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -2154,6 +2340,9 @@
         "label": "Search Ads 360 (Google)",
         "description": "Google search campaign management.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "gcm_compatible": true,
         "patterns": {
@@ -2169,6 +2358,9 @@
         "label": "Segment",
         "description": "Customer data platform.",
         "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -2224,6 +2416,7 @@
         "label": "Simple Analytics",
         "description": "Privacy-first website analytics.",
         "category": "analytics",
+        "cookieless": true,
         "pro": true,
         "patterns": {
             "scripts": [
@@ -2291,6 +2484,9 @@
         "label": "Snapchat Pixel",
         "description": "Snapchat ad conversion tracking.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -2354,6 +2550,9 @@
         "label": "Square",
         "description": "Square payment processing.",
         "category": "essential",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -2410,6 +2609,9 @@
         "label": "Stripe",
         "description": "Payment processing and fraud checks.",
         "category": "essential",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -2417,7 +2619,9 @@
             ],
             "iframes": [
                 "js.stripe.com",
-                "m.stripe.network"
+                "m.stripe.network",
+                "m.stripe.com",
+                "hooks.stripe.com"
             ]
         },
         "cookies": []
@@ -2442,11 +2646,23 @@
         "pro": true,
         "patterns": {
             "scripts": [
-                "js.surecart.com"
+                "js.surecart.com",
+                "/surecart/dist/scripts/visits.js",
+                "SureCartAffiliatesConfig"
             ],
             "iframes": []
         },
-        "cookies": []
+        "cookies": [
+            {
+                "name": "sc_click_id",
+                "domain": ".domain.com",
+                "duration_days": 30,
+                "category": "marketing",
+                "provider": "SureCart",
+                "purpose": "Stores the affiliate click ID from a SureCart affiliate link so a later purchase is credited to that affiliate. Its lifetime follows the store's affiliate tracking length.",
+                "description": null
+            }
+        ]
     },
     "taboola": {
         "label": "Taboola",
@@ -2569,6 +2785,9 @@
         "label": "Twitch",
         "description": "Embeds Twitch streams.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -2584,6 +2803,9 @@
         "label": "Twitter/X Pixel",
         "description": "X (Twitter) ad conversion tracking.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -2632,6 +2854,7 @@
         "label": "Umami",
         "description": "Open-source privacy analytics.",
         "category": "analytics",
+        "cookieless": true,
         "pro": true,
         "patterns": {
             "scripts": [
@@ -2640,6 +2863,51 @@
             "iframes": []
         },
         "cookies": []
+    },
+    "universal-analytics": {
+        "label": "Google Universal Analytics (Legacy)",
+        "description": "Legacy Google Analytics tracker, superseded by GA4.",
+        "category": "analytics",
+        "transfer_countries": [
+            "US"
+        ],
+        "pro": false,
+        "patterns": {
+            "scripts": [
+                "google-analytics.com/analytics.js",
+                "google-analytics.com/ga.js"
+            ],
+            "iframes": []
+        },
+        "cookies": [
+            {
+                "name": "_ga",
+                "domain": ".domain.com",
+                "duration_days": 730,
+                "category": "analytics",
+                "provider": "Google Analytics",
+                "purpose": "Used to distinguish unique users by assigning a randomly generated number as a client identifier. Included in each page request and used to calculate visitor, session and campaign data.",
+                "description": null
+            },
+            {
+                "name": "_gid",
+                "domain": ".domain.com",
+                "duration_days": 1,
+                "category": "analytics",
+                "provider": "Google Analytics",
+                "purpose": "Used to store and update a unique value for each page visited. Groups user behavior across sessions within a 24-hour period.",
+                "description": null
+            },
+            {
+                "name": "_gat",
+                "domain": ".domain.com",
+                "duration_days": 0,
+                "category": "analytics",
+                "provider": "Google Analytics",
+                "purpose": "Used to throttle request rate to limit data collection on high traffic sites.",
+                "description": null
+            }
+        ]
     },
     "unpkg": {
         "label": "unpkg CDN",
@@ -2688,9 +2956,14 @@
         "label": "Vimeo",
         "description": "Embeds Vimeo videos.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": false,
         "patterns": {
-            "scripts": [],
+            "scripts": [
+                "player.vimeo.com/api/player.js"
+            ],
             "iframes": [
                 "player.vimeo.com/video/",
                 "vimeo.com/video/"
@@ -2743,6 +3016,9 @@
         "label": "Wistia",
         "description": "Business video hosting.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -2769,10 +3045,31 @@
         },
         "cookies": []
     },
+    "wordpress-org-assets": {
+        "label": "WordPress.org Assets",
+        "description": "Serves emoji, block and plugin assets from s.w.org.",
+        "category": "essential",
+        "transfer_countries": [
+            "US"
+        ],
+        "pro": false,
+        "patterns": {
+            "scripts": [
+                "s.w.org"
+            ],
+            "iframes": [
+                "s.w.org"
+            ]
+        },
+        "cookies": []
+    },
     "xandr": {
         "label": "Xandr (AppNexus)",
         "description": "Programmatic ad platform.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [
@@ -2812,9 +3109,15 @@
         "label": "YouTube",
         "description": "Embeds YouTube videos.",
         "category": "marketing",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": false,
         "patterns": {
-            "scripts": [],
+            "scripts": [
+                "youtube.com/iframe_api",
+                "youtube.com/s/player/"
+            ],
             "iframes": [
                 "youtube.com/embed/",
                 "youtube-nocookie.com/embed/",
@@ -2873,6 +3176,9 @@
         "label": "Zendesk",
         "description": "Customer support and live chat.",
         "category": "functional",
+        "transfer_countries": [
+            "US"
+        ],
         "pro": true,
         "patterns": {
             "scripts": [

@@ -4,7 +4,8 @@
  *
  * A content block that outputs author-supplied custom markup within the donation
  * form. It carries no submission value and does not participate in field
- * validation. The markup is sanitized with wp_kses_post() on output, which also
+ * validation. The markup is sanitized with wp_kses_post() on output (after
+ * Helper::normalize_inline_svg() balances any inline SVG), which also
  * strips form controls (form/input/button/select/textarea) so the block cannot
  * nest a form inside the donation form. Shortcodes are expanded only when the
  * form's author has the unfiltered_html capability; otherwise the raw markup is
@@ -54,9 +55,12 @@ class Block extends Base {
 		// Expand shortcodes only when the form's author is allowed to run them
 		// (unfiltered_html). The capability is checked on the form author, not the
 		// current viewer: render happens on the public, usually logged-out front
-		// end, so the trust boundary is who authored the content. Editing a form
-		// only needs edit_posts (Author level), so an untrusted author must not be
-		// able to have arbitrary shortcodes execute on the published form.
+		// end, so the trust boundary is who authored the content. The form post
+		// type maps its editing capabilities to manage_options by default
+		// (Helper::get_post_type_capabilities()), but a site can remap them
+		// through register_post_type_args, and on multisite even site admins lack
+		// unfiltered_html. Being able to edit a form therefore doesn't imply the
+		// author may run arbitrary shortcodes on the published form.
 		$form_id          = isset( $attributes['formId'] ) ? absint( $attributes['formId'] ) : 0;
 		$allow_shortcodes = $form_id > 0 && author_can( $form_id, 'unfiltered_html' );
 		$processed        = $allow_shortcodes ? do_shortcode( $html_content ) : $html_content;
@@ -68,8 +72,9 @@ class Block extends Base {
 			// wp_kses_post() is the final pass on every render path: it strips
 			// disallowed elements — including <form> and other form controls,
 			// whether author-typed or shortcode-emitted — so the donation form
-			// never ends up with a nested form.
-			echo wp_kses_post( $processed );
+			// never ends up with a nested form. Inline SVG is balanced first so
+			// WordPress 7.2's kses keeps the markup after it.
+			echo wp_kses_post( Helper::normalize_inline_svg( $processed ) );
 			?>
 		</div>
 		<?php

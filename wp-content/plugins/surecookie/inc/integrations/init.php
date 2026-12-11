@@ -17,7 +17,10 @@ use SureCookie\Inc\Integrations\Astra\Init as Astra;
 use SureCookie\Inc\Integrations\Cache\Init as Cache;
 use SureCookie\Inc\Integrations\Elementor\Init as Elementor;
 use SureCookie\Inc\Integrations\Multilingual\Init as Multilingual;
+use SureCookie\Inc\Integrations\PixelYourSite\Init as PixelYourSite;
 use SureCookie\Inc\Integrations\PrestoPlayer\Init as Presto_Player;
+use SureCookie\Inc\Integrations\SiteHealth\Consent_Write;
+use SureCookie\Inc\Integrations\SiteHealth\Init as Site_Health;
 use SureCookie\Inc\Integrations\ThemePalette\Init as Theme_Palette;
 use SureCookie\Inc\Integrations\Wordpress\Init as Wordpress_Abilities;
 use SureCookie\Inc\Integrations\WpConsentApi\Init as Wp_Consent_Api;
@@ -61,6 +64,9 @@ class Init {
 		// Presto Player block-level content blocker (gated inside Init).
 		Presto_Player::get_instance();
 
+		// PixelYourSite server-side consent checks and cache-mode switches.
+		PixelYourSite::get_instance();
+
 		// Elementor widgets that build their embed client-side (gated inside Init).
 		Elementor::get_instance();
 
@@ -74,5 +80,12 @@ class Init {
 		// Cache and optimisation plugin compatibility. Always on: the exclusions
 		// are filters the host plugins simply never call when absent.
 		Cache::get_instance();
+
+		// Site Health reporting only. Both its filters fire in wp-admin or the
+		// weekly check, so it never boots on a front-end request.
+		if ( is_admin() || wp_doing_cron() ) {
+			Site_Health::get_instance();
+			Consent_Write::get_instance();
+		}
 	}
 }

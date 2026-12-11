@@ -24,9 +24,9 @@
 namespace SureCookie\Inc\Integrations\PrestoPlayer;
 
 use SureCookie\Inc\Functions\Settings;
+use SureCookie\Inc\Modules\ScriptBlocking\Blocker;
 use SureCookie\Inc\Modules\ScriptBlocking\Matched_Resources;
 use SureCookie\Inc\Modules\ScriptBlocking\Resource_Categories;
-use SureCookie\Inc\Modules\ScriptBlocking\Utils;
 use SureCookie\Inc\Traits\GetInstance;
 use SureCookie\Inc\Traits\PlaceholderContent;
 
@@ -72,7 +72,7 @@ class Block_Handler {
 		],
 		'presto-player/bunny'       => [
 			'service'  => 'bunny',
-			'category' => 'marketing',
+			'category' => 'essential',
 			'label'    => 'Bunny.net',
 		],
 		'presto-player/self-hosted' => [
@@ -90,23 +90,23 @@ class Block_Handler {
 	/**
 	 * Presto provider key => catalog service slug, where the two differ.
 	 *
-	 * Presto calls its Bunny Stream provider `bunny`; the catalog has no service
-	 * by that name, only `bunny-stream` (bunny-cdn and bunny-fonts are different
-	 * products). Anything absent here uses the provider key as the slug.
+	 * Presto calls its Bunny provider `bunny`, but it never loads Bunny's own
+	 * iframe player (`bunny-stream`): it plays with its own and pulls HLS from
+	 * `vz-<zone>.b-cdn.net`, which is `bunny-cdn`, essential and cookieless.
+	 * Naming the wrong one rated the same video functional here and essential
+	 * on Scripts and Embeds (#1436). Anything absent here uses the provider key.
 	 */
 	private const CATALOG_SLUGS = [
-		'bunny' => 'bunny-stream',
+		'bunny' => 'bunny-cdn',
 	];
 
 	/**
-	 * True while rendering a block nested inside a Presto popup. Popups render
-	 * their player through the WP Interactivity API in a `wp_footer` template,
-	 * which the placeholder/restore mechanism can't safely wrap - so we leave
-	 * popup videos to Presto (they stay inert in that template until opened).
-	 *
-	 * @var bool
+	 * Context key marking a block as rendering inside a Presto popup. Popups
+	 * render their player through the WP Interactivity API in a `wp_footer`
+	 * template, which the placeholder/restore mechanism can't safely wrap - so
+	 * we leave popup videos to Presto (they stay inert there until opened).
 	 */
-	private $in_popup = false;
+	private const POPUP_CONTEXT = 'surecookie/inPrestoPopup';
 
 	/**
 	 * Constructor.
@@ -114,42 +114,59 @@ class Block_Handler {
 	 * @since 1.2.4
 	 */
 	private function __construct() {
-		add_filter( 'render_block', [ $this, 'wrap_block' ], 10, 2 );
+		add_filter( 'render_block', [ $this, 'wrap_block' ], 10, 3 );
 		add_filter( 'render_block_context', [ $this, 'flag_popup_descendant' ], 10, 3 );
 	}
 
 	/**
-	 * Flag whether the block about to render is a direct child of a popup, using
-	 * the parent block passed to `render_block_context`.
+	 * Mark a block as rendering inside a Presto popup.
+	 *
+	 * Carried in the block's own context rather than on the handler, so it
+	 * belongs to one block instead of to whichever block filtered last. Core
+	 * merges a changed context into `available_context`, which every descendant
+	 * inherits, so re-reading the parent's flag walks the whole subtree and not
+	 * just the direct children the old boolean covered.
 	 *
 	 * @since 1.2.4
+	 * @since 1.5.0 Context key instead of shared instance state.
 	 * @param array<string, mixed> $context      Block context.
 	 * @param array<string, mixed> $parsed_block The block about to render.
 	 * @param \WP_Block|null       $parent_block The parent block, if any.
 	 * @return array<string, mixed>
 	 */
-	public function flag_popup_descendant( $context, $parsed_block, $parent_block ): array {
-		// Only skip the footer player (popup-media child); the popup trigger is
-		// gated normally so blocking it stops the popup from ever opening.
-		$this->in_popup = $parent_block instanceof \WP_Block
-			&& $parent_block->name === 'presto-player/popup-media';
-		return is_array( $context ) ? $context : [];
+	public function flag_popup_descendant( $context = [], $parsed_block = [], $parent_block = null ): array {
+		unset( $parsed_block );
+		$context = is_array( $context ) ? $context : [];
+
+		if ( ! $parent_block instanceof \WP_Block ) {
+			return $context;
+		}
+
+		// Only the footer player (popup-media's subtree) is skipped; the popup
+		// trigger is gated normally, since blocking it stops the popup opening.
+		$inherited = is_array( $parent_block->context ) && ! empty( $parent_block->context[ self::POPUP_CONTEXT ] );
+		if ( $inherited || $parent_block->name === 'presto-player/popup-media' ) {
+			$context[ self::POPUP_CONTEXT ] = true;
+		}
+
+		return $context;
 	}
 
 	/**
 	 * Wrap rendered Presto blocks in a consent placeholder.
 	 *
 	 * Pass-through for non-Presto blocks, popup descendants, admin/AJAX/REST
-	 * renders, and when blocking is globally off (geo-rules, etc.). Wrapping is
+	 * renders, and wherever the Blocker does not enforce consent. Wrapping is
 	 * consent-agnostic on the server (cache-safe); consentManager.js restores the
 	 * block client-side for visitors who have already consented.
 	 *
 	 * @since 1.2.4
 	 * @param string               $block_content The rendered block markup.
 	 * @param array<string, mixed> $block         The block array (`blockName`, `attrs`, ...).
+	 * @param mixed                $instance      The rendering `WP_Block`, when core passes one.
 	 * @return string
 	 */
-	public function wrap_block( $block_content, $block ): string {
+	public function wrap_block( $block_content = '', $block = [], $instance = null ): string {
 		// Cast once - render_block can pass non-string $block_content for some
 		// dynamic blocks; the method return type requires string.
 		$block_content = (string) $block_content;
@@ -162,7 +179,8 @@ class Block_Handler {
 
 		// Inside a popup: leave it to Presto (its Interactivity footer template
 		// keeps the player inert until the popup is opened anyway).
-		if ( $this->in_popup ) {
+		if ( $instance instanceof \WP_Block && is_array( $instance->context )
+			&& ! empty( $instance->context[ self::POPUP_CONTEXT ] ) ) {
 			return $block_content;
 		}
 
@@ -172,17 +190,9 @@ class Block_Handler {
 			return $block_content;
 		}
 
-		if ( ! Utils::is_blocking_enabled() || ! Utils::should_process_based_on_geo() ) {
-			return $block_content;
-		}
-
-		// Let the scanner see the real player. Unlike a blocked <script>/<iframe>,
-		// the placeholder below keeps only the service name and category - the
-		// provider URL is gone - so a gated Presto block is undetectable by any
-		// scan, and its host (e.g. a Bunny Stream delivery zone) never reaches the
-		// cookie catalog. The Blocker short-circuits on the same token, but that
-		// only covers the output buffer, and `render_block` runs before it.
-		if ( Utils::is_scan_bypass_request() ) {
+		// The Blocker's own gate: a scan must see the real player (the placeholder drops the
+		// provider URL), and a builder canvas loads no runtime that could restore one.
+		if ( ! Blocker::get_instance()->should_enforce_consent() ) {
 			return $block_content;
 		}
 
@@ -201,12 +211,14 @@ class Block_Handler {
 		// setting on any screen can reconcile the two.
 		$provider['category'] = $this->resolve_provider_category( $provider, $block_name, $attributes );
 
+		$src = $this->resolve_embed_src( $block_name, $attributes );
+
 		// The placeholder keeps only the service name and category, so the host is
 		// gone by the time anything else looks. Record it now or this video is
 		// invisible on every admin screen.
 		Matched_Resources::get_instance()->record(
 			'iframe',
-			$this->resolve_embed_src( $block_name, $attributes ),
+			$src,
 			self::CATALOG_SLUGS[ $provider['service'] ] ?? (string) $provider['service'],
 			(string) $provider['category']
 		);
@@ -221,6 +233,13 @@ class Block_Handler {
 		 * @param array{service: string, category: string, label: string}  $provider   Resolved provider info.
 		 */
 		if ( apply_filters( 'surecookie_skip_presto_block', false, $block_name, $attributes, $provider ) ) {
+			return $block_content;
+		}
+
+		// A self-hosted file served from this site contacts no third party, so
+		// there is no consent to collect for it. An off-site src still is one, and
+		// an unresolved src stays gated (#1466).
+		if ( $provider['service'] === 'self-hosted' && Matched_Resources::is_first_party_url( $src ) ) {
 			return $block_content;
 		}
 
@@ -239,8 +258,8 @@ class Block_Handler {
 	}
 
 	/**
-	 * Build the placeholder wrapper. Visible overlay + inert `<template>`
-	 * carrying the original Presto markup for client-side restoration.
+	 * Build the placeholder wrapper. Visible overlay + the original Presto
+	 * markup, escaped into an attribute for client-side restoration.
 	 *
 	 * @since 1.2.4
 	 * @param array{service: string, category: string, label: string} $provider      Resolved provider info.
@@ -289,14 +308,48 @@ class Block_Handler {
 		// is the shared one, so the two builders can't drift apart.
 		$out .= $this->render_placeholder_overlay( $category, $provider['label'], $image, $this->placeholder_text( $provider['label'] ) );
 
-		// Inert template - custom elements inside don't upgrade until cloned.
-		// consentManager.js clones the content into the placeholder's position
-		// on accept; Presto's runtime then upgrades the new <presto-player>.
-		$out .= '<template class="surecookie-presto-restore">' . $block_content . '</template>';
+		// After the overlay so the payload cannot answer a `:first-child` rule.
+		$out .= $this->restore_payload( $block_content );
 
 		$out .= '</div>';
 
 		return $out;
+	}
+
+	/**
+	 * The gated block's markup, parked where only this plugin can have put it.
+	 *
+	 * Provenance is the whole point. `class` and `data-*` survive `wp_kses_post()`
+	 * on a div, so while the payload rode in `data-surecookie-restore` any author
+	 * without `unfiltered_html` could fabricate a carrier and have the frontend
+	 * re-create it as running script (#1345). KSES strips `<script>` from authored
+	 * content outright, so this element cannot be forged through post content.
+	 *
+	 * JSON, not markup: `JSON_HEX_TAG` escapes `<` and `>`, so a payload containing
+	 * `</script>` cannot close the element early. And unlike the `<template>` this
+	 * module used before, a script's content is text rather than child elements, so
+	 * a pass that re-serialises the region cannot lift the real `<presto-player>`
+	 * out and leave it live behind the overlay.
+	 *
+	 * @since 1.7.0
+	 * @param string $block_content Original rendered block.
+	 * @return string
+	 */
+	private function restore_payload( string $block_content ): string {
+		// JSON_INVALID_UTF8_SUBSTITUTE is not optional, for the same reason
+		// ENT_SUBSTITUTE was not: on a non-UTF-8 blog_charset one bad byte makes
+		// the whole encode fail, and a placeholder with no payload unwraps to
+		// nothing, losing the player.
+		$json = wp_json_encode(
+			$block_content,
+			JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE
+		);
+
+		if ( ! is_string( $json ) ) {
+			return '';
+		}
+
+		return '<script type="application/json" class="surecookie-presto-restore">' . $json . '</script>';
 	}
 
 	/**
@@ -309,7 +362,7 @@ class Block_Handler {
 	 * @param array{service: string, category: string, label: string} $provider   Resolved provider.
 	 * @param string                                                  $block_name Presto block name.
 	 * @param array<string, mixed>                                    $attributes Block attributes.
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @return string
 	 */
 	private function resolve_provider_category( array $provider, string $block_name, array $attributes ): string {
@@ -399,7 +452,7 @@ class Block_Handler {
 		// Honor the admin's description only when they've actually customized it
 		// (the setting ships with a non-empty default, so compare against it);
 		// otherwise keep Presto's media-aware wording, which reads better for the
-		// generic "Video"/"Audio" labels than "requires Video cookies".
+		// generic "Video"/"Audio" labels than "would connect to Video".
 		if ( $custom !== '' && $custom !== $default ) {
 			return self::placeholder_description( $label );
 		}
@@ -437,7 +490,7 @@ class Block_Handler {
 	 * Build the translated placeholder message for a provider label.
 	 *
 	 * Generic media labels ("Video", "Audio") get a self-contained sentence so
-	 * they never read as "requires Video cookies". Brand-name labels (YouTube,
+	 * they never read as "would connect to Video". Brand-name labels (YouTube,
 	 * Vimeo, Bunny.net) are proper nouns dropped into the branded message.
 	 *
 	 * @since 1.2.4
@@ -453,9 +506,11 @@ class Block_Handler {
 			return __( 'This video is blocked until you accept cookies to load it.', 'surecookie' );
 		}
 
+		// Matches the shared default in `placeholder-content.php`. "requires %s
+		// cookies" asserted cookies we have not measured and the vendor may not set.
 		return sprintf(
-			/* translators: %s: Service name (e.g., YouTube, Vimeo, Bunny.net). */
-			__( 'This content is blocked because it requires %s cookies.', 'surecookie' ),
+			/* translators: %s: Service name (e.g., YouTube, Vimeo). */
+			__( 'This content is blocked because it would connect to %s.', 'surecookie' ),
 			$label
 		);
 	}

@@ -65,6 +65,11 @@ class Astra_Sites_ZipWP_Integration {
             return;
         }
 
+		// Load the preview bridge only on an actual demo preview (marked by preview_demo in the URL), never on ordinary front-end page views.
+		if ( 'yes' !== filter_input( INPUT_GET, 'preview_demo', FILTER_SANITIZE_FULL_SPECIAL_CHARS ) ) {
+			return;
+		}
+
 		$handle       = 'starter-templates-zip-preview';
 		$js_deps_file = INTELLIGENT_TEMPLATES_DIR . 'assets/dist/template-preview/main.asset.php';
 		$js_dep       = [

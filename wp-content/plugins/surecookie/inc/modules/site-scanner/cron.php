@@ -158,7 +158,14 @@ class Cron {
 		$active_scan = $saas_client->get_active_scan();
 
 		if ( empty( $active_scan ) ) {
+			// A cloud scan that just ended reports its finish once, like an assisted walk.
+			$just_finished = $saas_client->peek_just_finished();
+			if ( $just_finished !== null ) {
+				return $just_finished;
+			}
+
 			$last_outcome = get_transient( SaasClient::LAST_OUTCOME_TRANSIENT );
+			$last_end     = get_transient( SaasClient::LAST_END_TRANSIENT );
 
 			return [
 				'in_progress'  => false,
@@ -167,6 +174,8 @@ class Cron {
 				// Lets the UI show honest guidance after a blocked/empty scan
 				// instead of a bare "0 cookies found".
 				'last_outcome' => is_array( $last_outcome ) ? $last_outcome : null,
+				// A run that failed or was cancelled, which no outcome records.
+				'last_end'     => is_array( $last_end ) ? $last_end : null,
 			];
 		}
 
@@ -207,6 +216,7 @@ class Cron {
 			// A cancelled walk must not inherit an earlier walk's terminal state and
 			// report itself as completed.
 			$assisted->clear_just_finished();
+			SaasClient::record_scan_end( 'cancelled' );
 			Logger::get_instance()->log( __( 'Assisted scan cancelled by user.', 'surecookie' ) );
 
 			return true;
@@ -218,8 +228,11 @@ class Cron {
 			return false;
 		}
 
-		// Cleanup local state.
+		// Cleanup local state. A cancelled scan must not inherit an earlier run's
+		// terminal marker and report itself as completed.
 		$saas_client->cleanup_active_scan();
+		$saas_client->clear_just_finished();
+		SaasClient::record_scan_end( 'cancelled' );
 
 		Logger::get_instance()->log( __( 'Scan cancelled by user.', 'surecookie' ) );
 
@@ -269,6 +282,7 @@ class Cron {
 		 * @since 0.0.1
 		 * @param array<int, string> $urls Array of page URLs.
 		 */
-		return apply_filters( 'surecookie_scanner_page_urls_to_scan', $urls );
+		$filtered = apply_filters( 'surecookie_scanner_page_urls_to_scan', $urls );
+		return is_array( $filtered ) ? $filtered : $urls;
 	}
 }

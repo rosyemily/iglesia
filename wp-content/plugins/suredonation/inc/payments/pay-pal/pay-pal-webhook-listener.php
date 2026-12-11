@@ -11,6 +11,7 @@
 namespace SureDonation\Inc\Payments\PayPal;
 
 use SureDonation\Inc\Database\Tables\Donations;
+use SureDonation\Inc\Debug_Log;
 use SureDonation\Inc\Emails\Email_Handler;
 use SureDonation\Inc\Traits\Get_Instance;
 use WP_REST_Request;
@@ -29,6 +30,16 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class PayPal_Webhook_Listener {
 	use Get_Instance;
+
+	/**
+	 * Accepted clock skew for a relayed delivery, in seconds.
+	 *
+	 * Matches REPLAY_WINDOW_SECONDS in the middleware so the two ends agree on
+	 * what counts as stale.
+	 *
+	 * @since 1.6.1
+	 */
+	const RELAY_REPLAY_WINDOW = 300;
 
 	/**
 	 * Constructor.
@@ -109,8 +120,19 @@ class PayPal_Webhook_Listener {
 		$resource   = isset( $event['resource'] ) && is_array( $event['resource'] ) ? $event['resource'] : [];
 		$event_id   = isset( $event['id'] ) && is_string( $event['id'] ) ? $event['id'] : '';
 
-		// Verify webhook signature.
-		$verified = $this->validate_webhook_signature( $request, $mode );
+		// Two delivery shapes reach this route.
+		//
+		// Relayed: the middleware holds the single partner-app webhook, verifies
+		// PayPal's signature once, and re-signs to this site with the per-site
+		// HMAC secret from the GIT-33 binding. Identified by the signature
+		// headers it adds; PayPal itself never sends them.
+		//
+		// Direct: PayPal delivering to a per-site webhook, which is how every
+		// site connected before the relay still works. Both are kept live so the
+		// two can overlap during rollout.
+		$verified = $this->is_relayed_delivery()
+			? $this->validate_relay_signature( $request, $mode )
+			: $this->validate_webhook_signature( $request, $mode );
 		if ( is_wp_error( $verified ) ) {
 			// A rejected delivery used to vanish without a trace, which is the
 			// worst possible failure mode: the donor has been charged and
@@ -134,6 +156,22 @@ class PayPal_Webhook_Listener {
 			return new WP_REST_Response( $response, 400 );
 		}
 
+		// Signature proves the middleware sent this. It does not prove the event
+		// is ours: the routing map that decided so lives in the middleware, is
+		// single-valued, and a restored database copy carries the binding to a
+		// new host. The merchant id is state we hold ourselves, and the event
+		// names its payee -- so compare them rather than trusting the routing.
+		//
+		// Positive mismatch only. PAYMENT.SALE.* carries no payee at all, and an
+		// absent payee must not start rejecting events that route correctly
+		// today.
+		$owner_check = $this->relayed_event_belongs_here( $event_type, $resource, $mode );
+		if ( is_wp_error( $owner_check ) ) {
+			$this->log_rejected_webhook( $owner_check, $event_type, $resource, $event_id, $mode );
+
+			return new WP_REST_Response( [ 'error' => 'Signature verification failed' ], 400 );
+		}
+
 		$result = $this->process_event( $event_type, $resource, $mode );
 
 		if ( is_wp_error( $result ) ) {
@@ -144,7 +182,180 @@ class PayPal_Webhook_Listener {
 	}
 
 	/**
+	 * Whether this request came from the relay rather than PayPal.
+	 *
+	 * Presence-only, and deliberately not trusted for anything beyond picking a
+	 * verifier: a forged header just routes the request to a check it cannot
+	 * pass, because the HMAC secret never leaves this site and the middleware.
+	 *
+	 * @return bool
+	 * @since 1.6.1
+	 */
+	private function is_relayed_delivery() {
+		return ! empty( $_SERVER['HTTP_X_SIGNATURE'] ) && ! empty( $_SERVER['HTTP_X_TRACKING_ID'] );
+	}
+
+	/**
+	 * Verify a relayed delivery's HMAC.
+	 *
+	 * Mirrors the signature the plugin already builds for its own outbound
+	 * middleware calls (see PayPal_Helper::middleware_request()), in the
+	 * opposite direction, over the body exactly as PayPal sent it — the relay
+	 * forwards bytes untouched precisely so this hash can be reproduced.
+	 *
+	 * @param WP_REST_Request $request Request object.
+	 * @param string          $mode    Payment mode.
+	 * @return true|\WP_Error True on success, error on failure.
+	 * @since 1.6.1
+	 */
+	private function validate_relay_signature( $request, $mode ) {
+		$tracking_id = isset( $_SERVER['HTTP_X_TRACKING_ID'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_TRACKING_ID'] ) ) : '';
+		$timestamp   = isset( $_SERVER['HTTP_X_TIMESTAMP'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_TIMESTAMP'] ) ) : '';
+		$nonce       = isset( $_SERVER['HTTP_X_NONCE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_NONCE'] ) ) : '';
+		$signature   = isset( $_SERVER['HTTP_X_SIGNATURE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_SIGNATURE'] ) ) : '';
+
+		if ( '' === $tracking_id || '' === $timestamp || '' === $nonce || '' === $signature ) {
+			return new \WP_Error( 'relay_headers_missing', __( 'Relay signature headers are incomplete.', 'suredonation' ) );
+		}
+
+		// disconnect() clears the merchant and the webhook fields but keeps the
+		// binding, so tracking_id and hmac_secret both survive it -- and those
+		// are the only things this method would otherwise check. Without this
+		// guard a disconnected merchant keeps having donations completed and
+		// receipts sent. The direct path already refuses, on no_webhook_id.
+		if ( ! PayPal_Helper::is_paypal_connected( $mode ) ) {
+			return new \WP_Error( 'relay_not_connected', __( 'PayPal is not connected for this mode.', 'suredonation' ) );
+		}
+
+		$hmac_secret = PayPal_Helper::get_hmac_secret( $mode );
+		if ( '' === $hmac_secret ) {
+			return new \WP_Error( 'relay_not_bound', __( 'No middleware binding exists for this mode.', 'suredonation' ) );
+		}
+
+		// The binding is per mode, so a delivery signed for the other mode's
+		// secret must not be accepted here even though both secrets are ours.
+		if ( ! hash_equals( PayPal_Helper::get_tracking_id( $mode ), $tracking_id ) ) {
+			return new \WP_Error( 'relay_tracking_mismatch', __( 'Relay delivery is for a different binding.', 'suredonation' ) );
+		}
+
+		if ( ! ctype_digit( $timestamp ) || abs( time() - (int) $timestamp ) > self::RELAY_REPLAY_WINDOW ) {
+			return new \WP_Error( 'relay_timestamp_stale', __( 'Relay delivery timestamp is outside the accepted window.', 'suredonation' ) );
+		}
+
+		$expected = hash_hmac(
+			'sha256',
+			PayPal_Helper::SIG_DIRECTION_TO_SITE . '.' . $timestamp . '.' . $nonce . '.' . hash( 'sha256', $request->get_body() ),
+			$hmac_secret
+		);
+
+		if ( ! hash_equals( $expected, $signature ) ) {
+			return new \WP_Error( 'relay_signature_invalid', __( 'Relay signature verification failed.', 'suredonation' ) );
+		}
+
+		// Single-use nonce. Checked after the signature so an unauthenticated
+		// caller cannot consume nonces, and only best-effort atomic: the event
+		// handlers below already skip a transaction_id they have recorded, so
+		// the cost of losing this race is a duplicate lookup rather than a
+		// duplicate donation.
+		$nonce_key = 'sd_pp_relay_' . md5( $nonce );
+		if ( false !== get_transient( $nonce_key ) ) {
+			return new \WP_Error( 'relay_replayed', __( 'Relay delivery has already been processed.', 'suredonation' ) );
+		}
+		set_transient( $nonce_key, 1, 2 * self::RELAY_REPLAY_WINDOW );
+
+		return true;
+	}
+
+	/**
+	 * Whether a relayed event names this site's own merchant.
+	 *
+	 * A relayed delivery is authenticated against the middleware, not against
+	 * the merchant -- so a routing mistake reaches a correctly signed, correctly
+	 * verified event to the wrong site, which then completes another party's
+	 * donations and emails their donors. In the database-clone case the
+	 * donations table is a copy too, so transaction_id lookups match and the
+	 * processing is silent.
+	 *
+	 * Only a positive mismatch rejects. Events with no payee (PAYMENT.SALE.*,
+	 * BILLING.SUBSCRIPTION.*) are unaffected, and so is a site that has not
+	 * stored a merchant id.
+	 *
+	 * Not applied to a direct delivery: there PayPal signed the transmission
+	 * against this site's own webhook, so the merchant binding is already
+	 * established by the channel.
+	 *
+	 * @param string               $event_type     PayPal event type.
+	 * @param array<string, mixed> $event_resource Event resource data.
+	 * @param string               $mode           Payment mode.
+	 * @return true|\WP_Error True when it belongs here or cannot be told.
+	 * @since 1.6.1
+	 */
+	private function relayed_event_belongs_here( $event_type, $event_resource, $mode ) {
+		if ( ! $this->is_relayed_delivery() ) {
+			return true;
+		}
+
+		$event_merchant = $this->event_payee_merchant_id( $event_type, $event_resource );
+		if ( '' === $event_merchant ) {
+			return true;
+		}
+
+		$our_merchant = PayPal_Helper::get_paypal_merchant_id( $mode );
+		if ( '' === $our_merchant ) {
+			return true;
+		}
+
+		if ( hash_equals( $our_merchant, $event_merchant ) ) {
+			return true;
+		}
+
+		return new \WP_Error(
+			'relay_merchant_mismatch',
+			__( 'Relay delivery names a different merchant.', 'suredonation' )
+		);
+	}
+
+	/**
+	 * The payee named by an event, where it names one.
+	 *
+	 * @param string               $event_type     PayPal event type.
+	 * @param array<string, mixed> $event_resource Event resource data.
+	 * @return string Merchant id, or '' when the event names no payee.
+	 * @since 1.6.1
+	 */
+	private function event_payee_merchant_id( $event_type, $event_resource ) {
+		if ( 0 === strpos( (string) $event_type, 'PAYMENT.CAPTURE.' ) ) {
+			$payee = isset( $event_resource['payee'] ) && is_array( $event_resource['payee'] )
+				? $event_resource['payee']
+				: [];
+
+			$merchant = $payee['merchant_id'] ?? '';
+
+			return is_string( $merchant ) ? $merchant : '';
+		}
+
+		if ( 0 === strpos( (string) $event_type, 'CHECKOUT.ORDER.' ) ) {
+			$units = isset( $event_resource['purchase_units'] ) && is_array( $event_resource['purchase_units'] )
+				? $event_resource['purchase_units']
+				: [];
+
+			$first = isset( $units[0] ) && is_array( $units[0] ) ? $units[0] : [];
+			$payee = isset( $first['payee'] ) && is_array( $first['payee'] ) ? $first['payee'] : [];
+
+			$merchant = $payee['merchant_id'] ?? '';
+
+			return is_string( $merchant ) ? $merchant : '';
+		}
+
+		return '';
+	}
+
+	/**
 	 * Validate webhook signature via PayPal API.
+	 *
+	 * Only the direct-from-PayPal path reaches this. Its `no_webhook_id` bail is
+	 * kept for exactly that path: a relayed site holds no PayPal webhook id, so
+	 * under the relay the condition is simply never consulted.
 	 *
 	 * @param WP_REST_Request $request Request object.
 	 * @param string          $mode    Payment mode.
@@ -280,6 +491,66 @@ class PayPal_Webhook_Listener {
 	private const MAX_LOGGED_VALUE_LENGTH = 200;
 
 	/**
+	 * What a rejection code says about the sender's signature.
+	 *
+	 * This is the whole difference between "PayPal could not reach us" and
+	 * "somebody posted to a public URL". Debug_Log::is_fault() counts only a
+	 * delivery that verified ('present') or one that could only have come from
+	 * the real relay ('invalid'); everything else is written to the file and
+	 * raises nothing on the dashboard. Getting this map wrong in either
+	 * direction is expensive, so each code is placed deliberately:
+	 *
+	 * The line is drawn at the tracking-id hash_equals() inside
+	 * validate_relay_signature(): the id is a generated secret kept in the
+	 * options table that is never sent to a browser, so anything reached only
+	 * after it came from the real relay, and anything a stranger can reach did
+	 * not. In order, that check is third, before the timestamp window and
+	 * before the HMAC.
+	 *
+	 * - 'invalid' is for the two codes past that gate. relay_signature_invalid
+	 *   is the relay with a secret that no longer matches. relay_timestamp_stale
+	 *   is this site's clock drifting outside the replay window - which also
+	 *   drops every genuine event, and is a real failure a stranger cannot
+	 *   manufacture. Classing it 'malformed' because the word sounds
+	 *   envelope-shaped was wrong: a stranger is turned away one check earlier,
+	 *   on relay_tracking_mismatch.
+	 * - 'missing' is nothing to check against: no headers, or no connection,
+	 *   binding or webhook id configured on our side.
+	 * - 'malformed' is an envelope that was never addressed to this site: the
+	 *   wrong binding, or a certificate URL off PayPal's domain.
+	 * - 'unverified' is a signature we could not confirm - PayPal answering the
+	 *   verify call with anything but SUCCESS, or that call not completing.
+	 *   Unlike the relay path nothing gates these behind a shared secret, so one
+	 *   POST of junk reaches them and they must not count.
+	 *
+	 * Unknown codes fall to 'unverified' so a reason added later is logged and
+	 * not counted, rather than counted because nobody updated this list.
+	 *
+	 * @param string $code Error code from the verification path.
+	 * @since 1.7.0
+	 * @return string One of the signature values Debug_Log::sanitize_entry() allows.
+	 */
+	private static function describe_rejection( $code ) {
+		$verdicts = [
+			'relay_signature_invalid'   => 'invalid',
+			'relay_timestamp_stale'     => 'invalid',
+			// Verified - the nonce check runs after the HMAC. It is kept out of
+			// the fault count by its entry type ('message'), not by this value;
+			// writing it as 'webhook' would make it one.
+			'relay_replayed'            => 'present',
+			'relay_headers_missing'     => 'missing',
+			'relay_not_connected'       => 'missing',
+			'relay_not_bound'           => 'missing',
+			'missing_signature_headers' => 'missing',
+			'no_webhook_id'             => 'missing',
+			'relay_tracking_mismatch'   => 'malformed',
+			'invalid_cert_url'          => 'malformed',
+		];
+
+		return $verdicts[ $code ] ?? 'unverified';
+	}
+
+	/**
 	 * Record a webhook that was rejected before it could be processed.
 	 *
 	 * Attaches the reason to the donation the event refers to, so it shows up in
@@ -297,6 +568,55 @@ class PayPal_Webhook_Listener {
 	 * @since 1.4.0
 	 */
 	private function log_rejected_webhook( $error, $event_type, $event_resource, $event_id, $mode ) {
+		// Written before the donation lookup below, which is allowed to fail. A
+		// rejected webhook for an event we hold no row for is not a lesser problem
+		// than one we do - it is the harder one, because the activity log has
+		// nowhere to put it and the evidence disappears.
+		//
+		// Two rejections reach here and only one of them is about this site.
+		//
+		// A merchant mismatch is an event for somebody else's PayPal account that
+		// the relay routed here. Refusing it is the check working; nothing of ours
+		// failed, and recording it as a payment we could not record would put a
+		// warning on the dashboard about money that was never destined for this
+		// site at all.
+		//
+		// A merchant mismatch is an event for somebody else's PayPal account
+		// that the relay routed here. Refusing it is the check working, nothing
+		// of ours failed, and there is nothing for an owner to diagnose - so it
+		// is the one rejection that is not written down at all.
+		//
+		// A replayed delivery is written down but is not a failure. The nonce
+		// check runs only after the signature has verified, so reaching it means
+		// the relay really did send the same event twice and the first copy was
+		// handled. It goes in as 'message', which is_fault() never counts, so a
+		// relay retrying without a fresh nonce is still diagnosable from the
+		// file while raising nothing on the dashboard.
+		//
+		// A signature rejection is recorded, because that is what a stale relay
+		// secret looks like from here and it means every real event is being
+		// dropped. The route is public, though, so it is recorded once an hour
+		// rather than once per request, and without the caller's event id: that id
+		// is part of what makes two entries the same failure, so leaving it in
+		// would let anyone defeat the collapsing with a fresh id each time and
+		// spend the file's whole 1 MB.
+		$code = (string) $error->get_error_code();
+
+		if ( 'relay_merchant_mismatch' !== $code && Debug_Log::throttle( 'paypal:webhook:' . $mode . ':' . $code ) ) {
+			Debug_Log::append(
+				[
+					'type'      => 'relay_replayed' === $code ? 'message' : 'webhook',
+					'gateway'   => 'paypal',
+					'mode'      => $mode,
+					'source'    => 'paypal:webhook',
+					'message'   => $error->get_error_message(),
+					'code'      => $code,
+					'signature' => self::describe_rejection( $code ),
+				],
+				'payment'
+			);
+		}
+
 		$donation = $this->find_donation_for_event( $event_type, $event_resource, $mode );
 
 		if ( ! is_array( $donation ) || ! isset( $donation['id'] ) || ! is_numeric( $donation['id'] ) ) {
@@ -304,7 +624,6 @@ class PayPal_Webhook_Listener {
 		}
 
 		$donation_id = absint( $donation['id'] );
-		$code        = $error->get_error_code();
 
 		// One entry per donation per reason per minute. A repeated delivery of
 		// the same broken event is the common case and does not need recording
@@ -568,8 +887,13 @@ class PayPal_Webhook_Listener {
 
 		$donation_id = isset( $donation['id'] ) && is_numeric( $donation['id'] ) ? absint( $donation['id'] ) : 0;
 
-		// Idempotency — only update if still pending (avoid overwriting completed status).
-		if ( 'pending' === ( $donation['payment_status'] ?? '' ) ) {
+		// Idempotency — don't overwrite a status the gateway or an admin already
+		// settled. 'abandoned' is included deliberately: it is written by
+		// abandon_paypal_order() from the client's onCancel, which is a guess
+		// fired with keepalive and never awaited. A CAPTURE.COMPLETED webhook is
+		// a gateway fact, so it must win — otherwise the money is captured at
+		// PayPal while the row reads 'abandoned' and the donor gets nothing.
+		if ( in_array( $donation['payment_status'] ?? '', [ 'pending', 'abandoned' ], true ) ) {
 			// Verify captured amount matches expected (amount + fees).
 			$amount_data     = is_array( $event_resource['amount'] ?? null ) ? $event_resource['amount'] : [];
 			$captured_amount = isset( $amount_data['value'] ) ? (float) $amount_data['value'] : 0;
@@ -579,12 +903,20 @@ class PayPal_Webhook_Listener {
 			$donation_fees   = is_numeric( $raw_fees ) ? (float) $raw_fees : 0.0;
 			$expected_amount = $donation_amount + $donation_fees;
 
-			if ( $captured_amount > 0 && $expected_amount > 0 && abs( $captured_amount - $expected_amount ) > 0.01 ) {
+			// An event without a parsable amount fails closed (GIT-551), the
+			// same as a mismatch: completing it would skip the only check that
+			// the captured money matches the donation. No guard on the expected
+			// amount either: a row with no expected amount is a mismatch too.
+			$amount_missing = $captured_amount <= 0;
+
+			if ( $amount_missing || abs( $captured_amount - $expected_amount ) > 0.01 ) {
 				Donations::update_status( $donation_id, 'suspicious' );
 				Donations::add_log(
 					$donation_id,
 					'security_warning',
-					__( 'Captured amount does not match expected amount — marked suspicious', 'suredonation' ),
+					$amount_missing
+						? __( 'Captured amount missing from PayPal webhook — marked suspicious', 'suredonation' )
+						: __( 'Captured amount does not match expected amount — marked suspicious', 'suredonation' ),
 					[
 						'captured' => $captured_amount,
 						'expected' => $expected_amount,
@@ -619,6 +951,39 @@ class PayPal_Webhook_Listener {
 					'donation_type' => $donation['donation_type'] ?? 'one-time',
 				],
 				$form_id
+			);
+
+			return true;
+		}
+
+		// The frontend completes the donation and sends the receipt itself
+		// (pay-pal-frontend.php). A fatal or timeout between those two steps
+		// leaves a charged donation with no receipt, and the status is no longer
+		// 'pending' so the branch above skips it — the webhook backup used to be
+		// the only retry and lost it. Key the retry on whether a confirmation was
+		// actually recorded, not on the status.
+		if ( 'completed' === ( $donation['payment_status'] ?? '' ) && ! Email_Handler::has_sent( $donation_id ) ) {
+			Donations::add_log(
+				$donation_id,
+				'completed',
+				__( 'Confirmation email re-sent by PayPal webhook — none was recorded for this donation', 'suredonation' ),
+				[ 'capture_id' => $capture_id ]
+			);
+
+			Email_Handler::send_donation_confirmation(
+				$donation_id,
+				isset( $donation['campaign_id'] ) && is_numeric( $donation['campaign_id'] ) ? absint( $donation['campaign_id'] ) : 0,
+				[
+					'id'            => $donation_id,
+					'donor_name'    => $donation['donor_name'] ?? '',
+					'donor_email'   => $donation['donor_email'] ?? '',
+					'amount'        => $donation['amount'] ?? 0,
+					'fees_covered'  => $donation['fees_covered'] ?? 0,
+					'currency'      => $donation['currency'] ?? 'USD',
+					'gateway'       => 'paypal',
+					'donation_type' => $donation['donation_type'] ?? 'one-time',
+				],
+				isset( $donation['form_id'] ) && is_numeric( $donation['form_id'] ) ? absint( $donation['form_id'] ) : 0
 			);
 		}
 

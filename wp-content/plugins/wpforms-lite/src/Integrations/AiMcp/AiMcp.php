@@ -234,7 +234,7 @@ class AiMcp implements IntegrationInterface {
 
 		return [
 			'state'               => self::resolve_wpvibe_state(),
-			'is_write_enabled'    => (bool) wpforms_setting( self::SETTING_KEY, false ),
+			'is_write_enabled'    => self::is_write_enabled(),
 			'is_pro'              => wpforms()->is_pro(),
 			'wpvibe_download_url' => self::WPVIBE_DOWNLOAD_URL,
 			'wpvibe_basename'     => self::WPVIBE_BASENAME,
@@ -245,6 +245,23 @@ class AiMcp implements IntegrationInterface {
 			'docs_utm_content'    => $is_builder ? 'View Abilities API Documentation' : 'Learn More - Abilities API Documentation',
 			'context_class'       => $context_class,
 		];
+	}
+
+	/**
+	 * Determine whether form write abilities are enabled: on until the toggle is saved off.
+	 *
+	 * @since 2.0.5.3
+	 *
+	 * @return bool
+	 */
+	public static function is_write_enabled(): bool {
+
+		$settings = get_option( 'wpforms_settings', [] );
+		$settings = is_array( $settings ) ? $settings : [];
+
+		// wpforms_setting() returns its default for a stored empty value too, so a saved-off ''
+		// would read as a never-saved key without the explicit key-existence check.
+		return (bool) wpforms_setting( self::SETTING_KEY, ! array_key_exists( self::SETTING_KEY, $settings ) );
 	}
 
 	/**

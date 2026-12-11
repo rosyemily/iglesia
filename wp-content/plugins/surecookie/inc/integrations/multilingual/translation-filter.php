@@ -11,6 +11,7 @@
 
 namespace SureCookie\Inc\Integrations\Multilingual;
 
+use SureCookie\Inc\Functions\Settings;
 use SureCookie\Inc\Traits\GetInstance;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -43,11 +44,15 @@ class Translation_Filter {
 	/**
 	 * Apply translations to frontend localized data.
 	 *
-	 * @param array<string, mixed> $data Frontend localized data.
-	 * @return array<string, mixed> Translated data.
+	 * @param mixed $data Expected array<string, mixed> of frontend localized data.
+	 * @return mixed Translated data, or $data untouched.
 	 * @since 0.0.1-beta.1
 	 */
-	public function translate_frontend_data( array $data ): array {
+	public function translate_frontend_data( $data = [] ) {
+		if ( ! is_array( $data ) ) {
+			return $data;
+		}
+
 		if ( ! Init::is_polylang_active() && ! Init::is_wpml_active() ) {
 			return $data;
 		}
@@ -62,11 +67,15 @@ class Translation_Filter {
 	 * Translates category labels (camelCase key) and the `defaults`
 	 * placeholder map surfaced to the banner-content editor.
 	 *
-	 * @param array<string, mixed> $data Admin localized data.
-	 * @return array<string, mixed> Translated data.
+	 * @param mixed $data Expected array<string, mixed> of admin localized data.
+	 * @return mixed Translated data, or $data untouched.
 	 * @since 1.0.0
 	 */
-	public function translate_admin_data( array $data ): array {
+	public function translate_admin_data( $data = [] ) {
+		if ( ! is_array( $data ) ) {
+			return $data;
+		}
+
 		if ( ! Init::is_polylang_active() && ! Init::is_wpml_active() ) {
 			return $data;
 		}
@@ -101,6 +110,22 @@ class Translation_Filter {
 			$translated = (string) apply_filters( 'wpml_translate_single_string', $value, self::STRING_CONTEXT, $name );
 		}
 
+		/**
+		 * Filter a SureCookie string after translation, before sanitisation.
+		 *
+		 * The single funnel for every server-rendered string, so this reaches
+		 * the banner, the preferences modal, the blocked-content placeholder,
+		 * the cookie-policy shortcode and the re-consent label. Runs before
+		 * sanitisation deliberately: a translator plugin returning markup still
+		 * has it escaped by us, so the filter cannot widen what we allow.
+		 *
+		 * @param string $translated   Translated value.
+		 * @param string $name         Registered string name, `surecookie_<key>`.
+		 * @param bool   $is_multiline Whether the key holds rich text.
+		 * @since 1.5.1
+		 */
+		$translated = (string) apply_filters( 'surecookie_translate_string', $translated, $name, $is_multiline );
+
 		return $is_multiline
 			? wp_kses_post( $translated )
 			: sanitize_text_field( $translated );
@@ -114,13 +139,15 @@ class Translation_Filter {
 	 * @since 0.0.1-beta.1
 	 */
 	private function translate_settings( array $data ): array {
+		// Init::READ_SITE_TRANSLATED_KEYS are nested in this payload, so this
+		// top-level loop never reaches them and their getters translate instead.
 		foreach ( Init::TRANSLATABLE_KEYS as $key ) {
 			if ( empty( $data[ $key ] ) || ! is_string( $data[ $key ] ) ) {
 				continue;
 			}
 
-			$is_multiline = $key === 'message_description';
-			$data[ $key ] = self::translate_string( $data[ $key ], 'surecookie_' . $key, $is_multiline );
+			// A translation must fit the same schema length as the source string.
+			$data[ $key ] = Settings::clamp_length( $key, self::translate_string( $data[ $key ], 'surecookie_' . $key, Init::is_multiline( $key ) ) );
 		}
 
 		return $data;
@@ -146,8 +173,7 @@ class Translation_Filter {
 				continue;
 			}
 
-			$is_multiline             = $key === 'message_description';
-			$data['defaults'][ $key ] = self::translate_string( $value, 'surecookie_' . $key, $is_multiline );
+			$data['defaults'][ $key ] = self::translate_string( $value, 'surecookie_' . $key, Init::is_multiline( $key ) );
 		}
 
 		return $data;

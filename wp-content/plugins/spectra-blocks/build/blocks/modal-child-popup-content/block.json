@@ -18,6 +18,7 @@
     "uagb"
   ],
   "supports": {
+    "html": false,
     "interactivity": true,
     "__experimentalBorder": {
       "width": true,
@@ -66,11 +67,13 @@
     }
   },
   "editorScript": "file:./index.js",
-  "editorStyle": "file:./index.css",
+  "editorStyle": [
+    "file:./index.css",
+    "spectra-blocks-components-block-appender"
+  ],
   "style": [
     "file:./style-index.css",
-    "spectra-blocks-common",
-    "spectra-blocks-components-block-appender"
+    "spectra-blocks-common"
   ],
   "usesContext": [
     "spectra/modal/modalPosition",
@@ -83,10 +86,6 @@
       "type": "boolean",
       "default": false
     },
-    "defaultTemplate": {
-      "type": "boolean",
-      "default": false
-    },
     "icon": {
       "type": [
         "string",
@@ -96,10 +95,6 @@
     },
     "iconPosition": {
       "type": "string"
-    },
-    "keyPress": {
-      "type": "boolean",
-      "default": true
     },
     "overlayClick": {
       "type": "boolean",

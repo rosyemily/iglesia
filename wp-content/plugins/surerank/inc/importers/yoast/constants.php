@@ -165,9 +165,8 @@ class Constants {
 	 * Mapping for archive settings.
 	 */
 	private const ARCHIVE_SETTINGS_MAPPING = [
-		'disable-author'       => 'author_archive',
-		'disable-date'         => 'date_archive',
-		'noindex-author-wpseo' => 'noindex_paginated_pages',
+		'disable-author' => 'author_archive',
+		'disable-date'   => 'date_archive',
 	];
 
 	/**

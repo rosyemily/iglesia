@@ -133,10 +133,10 @@ class Admin_Bar {
 	 * label while swapping the destination.
 	 *
 	 * The item is dropped entirely for anyone who cannot manage options. Core
-	 * shows it to any role with `edit_posts` (Editor, Author, Contributor), but
-	 * every step of campaign creation — the admin app, the REST routes and the
-	 * campaign meta — requires `manage_options`, so for those roles the entry
-	 * only leads to a permission error.
+	 * shows it to anyone holding the post type's `create_posts`, which maps to
+	 * `manage_options` (GIT-553); the check stays for sites that widen that
+	 * map, because every step of campaign creation — the admin app, the REST
+	 * routes and the campaign meta — still requires `manage_options`.
 	 *
 	 * @param WP_Admin_Bar $wp_admin_bar The admin bar instance.
 	 * @return void

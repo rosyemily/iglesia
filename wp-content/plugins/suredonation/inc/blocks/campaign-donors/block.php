@@ -11,6 +11,7 @@ namespace SureDonation\Inc\Blocks\Campaign_Donors;
 use SureDonation\Inc\Blocks\Base;
 use SureDonation\Inc\Campaigns\Campaign_Page;
 use SureDonation\Inc\Campaigns\Campaign_Stats;
+use SureDonation\Inc\Helper;
 use SureDonation\Inc\Payments\Payment_Helper;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -100,6 +101,8 @@ class Block extends Base {
 		<?php
 		$output = ob_get_clean();
 
-		return false !== $output ? $output : '';
+		// Donor names and comments are visitor-supplied and this markup is
+		// rendered inside post content, where the_content runs do_shortcode().
+		return false !== $output ? Helper::escape_shortcode_delimiters( $output ) : '';
 	}
 }

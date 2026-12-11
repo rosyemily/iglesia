@@ -2,9 +2,9 @@
 Contributors: brainstormforce
 Tags: ai website builder, gutenberg blocks, page builder, block editor, website builder
 Requires at least: 6.6
-Tested up to: 7.0
+Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 1.0.6
+Stable tag: 1.0.17
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -220,9 +220,9 @@ No. Rebuilding a page's content doesn't change its URL, so your links and rankin
 
 Nothing's been removed - Spectra Legacy still has them, and your existing Legacy pages keep working as long as it's active. In Spectra Blocks, layouts like testimonials or info boxes are built by combining the Container block with core blocks like Image, Heading, and Paragraph, or by starting from a ready-made pattern in the Design Library.
 
-= How do I report a security issue? =
+= Where do I report security bugs found in this plugin? =
 
-Please report security issues responsibly through our security disclosure process rather than posting them publicly. Details are available on the plugin's support page.
+Please report security bugs found in the source code of the Spectra Blocks plugin through the [Patchstack Vulnerability Disclosure Program](https://patchstack.com/database/vdp/886f3f1a-e474-4fbe-8ea4-fa85c40a0ccf). The Patchstack team will assist you with verification, CVE assignment, and notify the developers of this plugin.
 
 == Source Code ==
 
@@ -342,6 +342,66 @@ Service URL: https://wpspectra.com/whats-new/feed/
 [Terms of Service](https://www.brainstormforce.com/terms-and-conditions/) | [Privacy Policy](https://wpspectra.com/privacy-policy/)
 
 == Changelog ==
+
+= 1.0.17 - Wednesday, 2nd December 2026 =
+* Fix: Slider now respects the "reduce motion" setting — autoplay no longer starts under reduced motion or when focus leaves the slider, and stays stopped once a visitor interacts with it.
+* Fix: Slider arrows, dots and screen-reader slide labels stay correct, including in loop mode.
+
+= 1.0.16 - Friday, 20th November 2026 =
+* New: Sticky Container — choose which devices (desktop, tablet, mobile) a container sticks on.
+* Fix: Custom CSS class names are no longer written to the debug log.
+
+= 1.0.15 - Wednesday, 11th November 2026 =
+* New: Custom HTML Attributes — add your own HTML attributes (such as data-* or aria-*) to supported blocks right from the block settings.
+* Fix: Modals now release the page scroll lock when closed by clicking the overlay or pressing Escape.
+* Fix: Inline configuration scripts for embedded forms are now kept inside Container and other wrapper blocks for users allowed to add custom HTML.
+
+= 1.0.14 - Friday, 6th November 2026 =
+* Improvement: Faster front-end performance — Spectra loads block styles and scripts more efficiently, so pages do less work on each load.
+* Improvement: The Slider block now exposes every visible slide to screen readers and keyboard navigation.
+
+= 1.0.13 - Thursday, 29th October 2026 =
+* Fix: The Container block's Wide and Full alignment now works correctly in the Site Editor.
+* Fix: A Button's icon now keeps its chosen size when placed next to a long label.
+* Fix: Padding and margin controls now work on classic (non-block) themes.
+* Fix: Spectra block content is now counted in Yoast SEO and Rank Math content analysis.
+* Fix: Selecting text across a Spectra Text block and an adjacent block now merges correctly.
+* Improvement: Left and right margin controls now appear for a Container only when it is nested inside another block, where they actually apply.
+
+= 1.0.12 - Tuesday, 20th October 2026 =
+* Fix: Shortcodes used as a Button's label now render correctly in Full Site Editor templates, headers and footers.
+* Fix: Responsive border radius on the Image block now applies correctly on the front end.
+* Fix: Each card in a Post block now shows its own post's dynamic featured image background instead of sharing a single image.
+* Fix: The Post block editor preview now includes posts from child terms when filtering by a parent category or taxonomy.
+* Fix: Opening "Edit as HTML" on a Spectra block no longer flags it as invalid — the option is now hidden on Spectra's server-rendered blocks, matching WordPress core blocks.
+
+= 1.0.11 - Monday, 5th October 2026 =
+* Fix: Container background colors and gradients now display reliably on the front end, including inside a parent container that has its own background.
+* Fix: Image overlays no longer cover inner content in the editor, so the editor matches the front end.
+* Fix: Modals no longer cause horizontal scrolling on mobile when the containing section uses a scroll animation.
+
+= 1.0.10 - Tuesday, 29th September 2026 =
+* Improvement: AI-imported pages now render faithfully to their approved previews — matching spacing, links, icons and special characters.
+* Fix: Images with a shadow no longer show a duplicate shadow line beside the image.
+* Fix: Scroll animations now respect the "Reduce motion" accessibility setting.
+
+= 1.0.9 - Tuesday, 22nd September 2026 =
+* Improvement: Icon library upgraded to Font Awesome 7 — expands the icon set while keeping existing icons working through automatic name mapping.
+* Improvement: Zip AI–built pages now show an editor notice with a quick link to Global Styles management.
+* Improvement: New block-toolbar hint on free installs points to Spectra Pro's CSS, JS and global-class editor ( shown only when Pro is inactive ).
+* Fix: Image blocks preserve their authored size and serve the correct responsive image at each viewport ( desktop / tablet / mobile ).
+* Fix: Slider pagination dots now navigate correctly when Enable Loop is turned on.
+* Fix: Premium pattern "Get Access" button in Design Library now navigates to the correct upgrade page instead of the pricing page.
+
+= 1.0.8 - Monday, 14th September 2026 =
+* Fix: Nested blocks ( such as carousels ) respect their per-device settings.
+* Fix: Text blocks created with the AI assistant are no longer flagged as invalid in the editor.
+
+= 1.0.7 - Tuesday, 8th September 2026 =
+* Improvement: WordPress 7.1 compatibility — responsive ( viewport ) editing now follows core's breakpoints across the editor and front end.
+* Improvement: Added White Label settings Features.
+* Fix: Third-party embeds that load from a URL ( such as Calendly, Trustindex and booking widgets ) now work inside Spectra blocks.
+* Fix: Responsive images keep their srcset, sizes and decoding attributes inside Spectra blocks, so the right image size is served on each device.
 
 = 1.0.6 - Tuesday, 25th August 2026 =
 * Fix: Global Styles now correctly preserve CSS variable ( var() ) values in custom classes.

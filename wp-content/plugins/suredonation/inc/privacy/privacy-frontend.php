@@ -94,14 +94,14 @@ class Privacy_Frontend {
 		if ( ! empty( $settings['privacy_policy_field'] ) && ! empty( $settings['privacy_policy_text'] ) ) {
 			$html .= sprintf(
 				'<p class="sd-block-width-100 sd-privacy-policy" style="margin:0">%s</p>',
-				self::expand_tokens( wp_kses_post( Helper::get_string_value( $settings['privacy_policy_text'] ) ) )
+				self::expand_tokens( Helper::kses_post_svg_safe( $settings['privacy_policy_text'] ) )
 			);
 		}
 
 		if ( ! empty( $settings['terms_conditions_field'] ) && ! empty( $settings['terms_conditions_text'] ) ) {
 			$html .= sprintf(
 				'<p class="sd-block-width-100 sd-terms-conditions" style="margin:0">%s</p>',
-				self::expand_tokens( wp_kses_post( Helper::get_string_value( $settings['terms_conditions_text'] ) ) )
+				self::expand_tokens( Helper::kses_post_svg_safe( $settings['terms_conditions_text'] ) )
 			);
 		}
 
@@ -182,7 +182,7 @@ class Privacy_Frontend {
 	 * (especially the very common [terms]).
 	 *
 	 * @since 1.2.0
-	 * @param string $text Blurb text (already wp_kses_post'd).
+	 * @param string $text Blurb text (already through Helper::kses_post_svg_safe()).
 	 * @return string
 	 */
 	private static function expand_tokens( $text ) {

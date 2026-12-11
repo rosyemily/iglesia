@@ -1,3 +1,49 @@
+v1.2.98 - 25th-November-2026
+- Improvement: Importing a LatePoint template now turns on Pay Later when no payment method is enabled, so visitors can complete paid bookings right away.
+- Improvement: Importing a LatePoint template now turns on email notifications and sends staff booking emails to the site admin instead of the template's placeholder address.
+- Improvement: The template preview sidebar buttons now stay visible while you scroll.
+- Improvement: The preview button reads "Skip & Continue" when you haven't changed the logo, fonts, or colors.
+- Fix: Importing a LatePoint template no longer creates duplicate Customer Cabinet pages.
+- Fix: Mobile and tablet template previews now fill the frame instead of sometimes keeping the desktop scale and cutting off the bottom of the site.
+
+v1.2.97 - 18th-November-2026
+- Fix: Template search now joins AI-generated keywords with a comma and space so the ZipWP API matches each keyword and shows e-commerce designs for store sites.
+- Fix: The AI site-building limit notice now sends non-Business users to the plans page instead of the add-ons page, and the promo shows updated monthly AI credits.
+- Security: Hardened the AI site import flow with stricter capability checks, sanitized plugin input, and unguessable temporary export files.
+- Security: Restricted the required plugins status check to administrators so lower-privilege roles can no longer access it.
+- Security: Prevented the temporary site export file from being publicly retrievable, and tightened plugin input validation during AI import.
+- Security: Skipped remote plugin requirement lookups for user-submitted feature plugins to avoid unnecessary external requests during AI import.
+
+v1.2.96 - 6th-November-2026
+- Fix: The AI website builder error screen now shows the real reason when ZipWP rejects site creation, instead of a blank error message.
+- Fix: AI imports no longer fail when a required plugin's files are already on the site from an earlier attempt — the plugin is activated instead of stopping the import.
+- Improvement: When a required plugin can't be installed, the error now explains why (for example the plugin needs a newer PHP version, or your site is blocking plugin installs) instead of showing a generic message.
+- Fix: Empty customizer and site options now report the real reason instead of being labelled a JSON parse error.
+- Fix: The Select Features step now lists the required plugins right away, instead of only after you tick a feature.
+
+v1.2.95 - 28th-October-2026
+- Improvement: The AI website builder now checks each required plugin's PHP and WordPress requirements before building and clearly blocks the build when your site can't run one, instead of failing midway through the import.
+- Fix: AI import error reports now use the ai_builder type, so failures are no longer counted as classic imports.
+
+v1.2.94 - 20th-October-2026
+- Fix: AI imports no longer fail with "Customizer data is empty" when the website export is not ready yet or was cleared mid-import.
+- Fix: Customizer import errors now show the real server message instead of "[object Object]" or a blank reason.
+- Fix: The site options import error now reports the state of the import data (file, database copy, batch flags) to help trace empty options.
+
+v1.2.93 - 30th-September-2026
+- New: AI-built sites now save the hosting partner's affiliate IDs sent by ZipWP, so Astra, Spectra and Zip AI upgrade links carry the referral tag. Existing IDs are kept.
+- Fix: The final import step no longer breaks the JSON response when a third-party hook prints a notice or throws a fatal error while the import is being finished.
+- Fix: Replacing images in pages during an AI site import no longer fails when an SEO or page builder plugin prints inline styles while the pages are saved.
+- Fix: Selecting the Heatmaps & Website Recordings feature now lists the Sigmize plugin with its icon in the required plugins section, and the feature card shows its eye icon.
+
+v1.2.92 - 17th-September-2026
+- Fix: Image uploads named in Cyrillic or other non-Latin scripts were rejected with an invalid file name error during the AI website builder image step.
+- Fix: Resuming a failed AI site build could wipe the stored business details and selected images, causing the rebuilt website to use placeholder images.
+
+v1.2.91 - 7th September 2026
+- Improvement: Build-with-AI step tracking now sends a per-session funnel id and records the provisioning and site-building stages, so each website build is counted as its own attempt in ZipWP analytics.
+- Fix: AI website builder reported a generic import failure and logged a PHP warning when the site details were not yet stored.
+
 v1.2.90 - 19th August 2026
 - Improvement: Added AVIF image support, so templates using AVIF images bring them across along with the other formats.
 - Improvement: Removed the goals selection screen and the tone and keywords options from the AI website builder onboarding.

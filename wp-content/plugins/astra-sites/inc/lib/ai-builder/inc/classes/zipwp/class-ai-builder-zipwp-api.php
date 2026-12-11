@@ -229,6 +229,11 @@ class Ai_Builder_ZipWP_Api {
 							'required'          => true,
 							'sanitize_callback' => 'sanitize_text_field',
 						],
+						'funnel_session_id' => [
+							'type'              => 'string',
+							'required'          => false,
+							'sanitize_callback' => 'sanitize_text_field',
+						],
 					],
 				],
 			]
@@ -714,8 +719,28 @@ class Ai_Builder_ZipWP_Api {
 			$old_business_details = array();
 		}
 
+		// Canonical business-detail keys; intersecting against the stored option would wipe first writes.
+		$allowed_keys = array(
+			'business_name'          => true,
+			'business_address'       => true,
+			'business_phone'         => true,
+			'business_email'         => true,
+			'business_category'      => true,
+			'business_category_name' => true,
+			'business_description'   => true,
+			'templates'              => true,
+			'language'               => true,
+			'images'                 => true,
+			'image_keyword'          => true,
+			'social_profiles'        => true,
+		);
+
 		if ( is_array( $business_details ) && ! empty( $business_details ) ) {
-			$business_details = array_merge( $old_business_details, array_intersect_key( $business_details, $old_business_details ) );
+			// Failed-site step_data stores the description under business_desc.
+			if ( isset( $business_details['business_desc'] ) && ! isset( $business_details['business_description'] ) ) {
+				$business_details['business_description'] = $business_details['business_desc'];
+			}
+			$business_details = array_merge( $old_business_details, array_intersect_key( $business_details, $allowed_keys ) );
 		}
 		update_option( 'zipwp_user_business_details', $business_details );
 		delete_option( 'ast_sites_downloaded_images' );
@@ -932,6 +957,10 @@ class Ai_Builder_ZipWP_Api {
 			}
 			update_option( 'zipwp_import_site_details', $site_data );
 
+			if ( is_array( $response_data ) && isset( $response_data['affiliate_ids'] ) ) {
+				self::set_partner_affiliate_ids( $response_data['affiliate_ids'] );
+			}
+
 			wp_send_json_success(
 				array(
 					'http_status_code' => $response_code,
@@ -998,8 +1027,8 @@ class Ai_Builder_ZipWP_Api {
 				// Get the WordPress upload directory.
 				$upload_dir = wp_upload_dir();
 
-				// Define the file path where the attachment will be saved.
-				$file_path = $upload_dir['path'] . '/wxr.xml';
+				// Define the file path where the attachment will be saved. Randomized name so the export is not guessable at a public URL.
+				$file_path = trailingslashit( $upload_dir['path'] ) . 'wxr-' . wp_generate_password( 20, false ) . '.xml';
 
 				// Save the XML content to a file.
 				file_put_contents( $file_path, $response_body ); //phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_read_file_put_contents
@@ -1009,7 +1038,8 @@ class Ai_Builder_ZipWP_Api {
 					'post_title'     => 'Response XML',
 					'post_mime_type' => 'application/xml',
 					'post_content'   => '',
-					'post_status'    => 'inherit',
+					// 'private', not 'inherit': a parentless 'inherit' attachment is treated as published by the REST media endpoint, which would expose source_url (the full export) to anonymous requests. 'private' makes check_read_permission() require read_private_posts.
+					'post_status'    => 'private',
 				);
 
 				Ai_builder_Importer_Log::add( (string) wp_json_encode( $attachment ) );
@@ -1115,13 +1145,22 @@ class Ai_Builder_ZipWP_Api {
 		if ( 201 === $response_code || 200 === $response_code ) {
 			$response_data = json_decode( $response_body, true );
 			if ( is_array( $response_data ) ) {
-				$exported_data = $response_data['data'];
+				$exported_data = $response_data['data'] ?? null;
 
-				if ( ! is_array( $exported_data ) ) {
-					$exported_data = array();
+				// An empty export means the build job has not committed its data yet. Saving it
+				// would make every import step fail with empty data, so let the frontend retry.
+				if ( empty( $exported_data ) || ! is_array( $exported_data ) ) {
+					wp_send_json_error(
+						array(
+							'data'      => __( 'Website data is not ready yet. Please try again.', 'astra-sites' ),
+							'status'    => false,
+							'code'      => $response_code,
+							'retryable' => true,
+						)
+					);
 				}
 
-				$exported_data['astra-site-url'] = $exported_data['host'];
+				$exported_data['astra-site-url'] = $exported_data['host'] ?? '';
 
 				if ( class_exists( 'STImporter\Importer\ST_Importer_File_System' ) ) {
 					ST_Importer_File_System::get_instance()->update_demo_data( $exported_data );
@@ -1581,8 +1620,10 @@ class Ai_Builder_ZipWP_Api {
 		$keywords = isset( $request['keywords'] ) && is_array( $request['keywords'] )
 			? array_map( 'sanitize_text_field', $request['keywords'] )
 			: array( 'multipurpose' );
-		$keyword  = implode(
-			',',
+		// The ZipWP search API splits the query on whitespace only, so keywords
+		// must be joined with a comma and a space to be matched individually.
+		$keyword = implode(
+			'%2C%20',
 			array_map(
 				'rawurlencode',
 				array_filter(
@@ -2050,8 +2091,18 @@ class Ai_Builder_ZipWP_Api {
 			);
 		}
 
-		$site         = get_option( 'zipwp_import_site_details', array() );
-		$uuid         = is_array( $site ) ? $site['uuid'] : '';
+		$site = get_option( 'zipwp_import_site_details', array() );
+		$uuid = is_array( $site ) && ! empty( $site['uuid'] ) ? $site['uuid'] : '';
+
+		if ( empty( $uuid ) ) {
+			wp_send_json_error(
+				array(
+					'data'   => __( 'Site not found.', 'astra-sites' ),
+					'status' => false,
+				)
+			);
+		}
+
 		$api_endpoint = $this->get_api_domain( false ) . '/sites/import-status/' . $uuid . '/';
 		$request_args = array(
 			'headers' => $this->get_api_headers(),
@@ -2289,6 +2340,40 @@ class Ai_Builder_ZipWP_Api {
 	}
 
 	/**
+	 * Store the partner affiliate IDs returned by the ZipWP site creation response.
+	 *
+	 * An option that already holds a value is never overwritten, so IDs set by the
+	 * white-label onboarding plugin or manually by the partner always win.
+	 *
+	 * @param mixed $affiliate_ids Affiliate IDs keyed by programme.
+	 * @since 1.2.93
+	 * @return void
+	 */
+	public static function set_partner_affiliate_ids( $affiliate_ids ) {
+		if ( ! is_array( $affiliate_ids ) ) {
+			return;
+		}
+
+		$option_map = array(
+			'astra_affiliate_id'    => 'astra_partner_url_param',
+			'spectra_affiliate_id'  => 'spectra_partner_url_param',
+			'zipwp_ai_affiliate_id' => 'zipwp_partner_url_param',
+		);
+
+		foreach ( $option_map as $response_key => $option_name ) {
+			if ( empty( $affiliate_ids[ $response_key ] ) || ! is_scalar( $affiliate_ids[ $response_key ] ) ) {
+				continue;
+			}
+
+			$value = sanitize_text_field( (string) $affiliate_ids[ $response_key ] );
+
+			if ( '' !== $value && ! get_option( $option_name ) ) {
+				update_option( $option_name, $value );
+			}
+		}
+	}
+
+	/**
 	 * Record step.
 	 *
 	 * @param \WP_REST_Request $request Full details about the request.
@@ -2315,6 +2400,13 @@ class Ai_Builder_ZipWP_Api {
 			'email'             => $this->get_zip_user_email(),
 			'source'            => self::get_site_source(),
 		];
+
+		// UUID generated once per wizard session so ZipWP can count each build as its own attempt.
+		// The ZipWP endpoint validates it as nullable|uuid, so only forward a well-formed UUID.
+		$funnel_session_id = isset( $request['funnel_session_id'] ) ? strtolower( sanitize_text_field( $request['funnel_session_id'] ) ) : '';
+		if ( wp_is_uuid( $funnel_session_id ) ) {
+			$post_data['funnel_session_id'] = $funnel_session_id;
+		}
 
 		$body = wp_json_encode( $post_data );
 

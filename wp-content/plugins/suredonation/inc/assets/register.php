@@ -81,7 +81,11 @@ class Register {
 		);
 
 		// Register campaign display blocks frontend styles.
-		// Enqueued conditionally by each campaign block render only when present.
+		// Enqueued conditionally by each campaign block render when present, and
+		// unconditionally on singular campaign pages by
+		// Campaign_Page::enqueue_campaign_page_styles() (inc/campaigns/campaign-page.php,
+		// hooked at priority 20 on this same action so it always runs after this
+		// registration).
 		$campaign_style_file    = SUREDONATION_DIR . 'assets/build/blocks/campaign/style-style.css';
 		$campaign_style_version = file_exists( $campaign_style_file )
 			? (string) filemtime( $campaign_style_file )
@@ -115,7 +119,7 @@ class Register {
 		// Enqueued conditionally by the input block render only when a field uses an input pattern.
 		wp_register_script(
 			'suredonation-inputmask',
-			SUREDONATION_URL . 'assets/js/vendor/inputmask.min.js',
+			SUREDONATION_URL . 'assets/js/deps/inputmask.min.js',
 			[],
 			SUREDONATION_VER,
 			true
@@ -125,14 +129,14 @@ class Register {
 		// Enqueued conditionally by the dropdown block render only when present.
 		wp_register_style(
 			'suredonation-tom-select',
-			SUREDONATION_URL . 'assets/css/vendor/tom-select.css',
+			SUREDONATION_URL . 'assets/css/deps/tom-select.css',
 			[],
 			SUREDONATION_VER
 		);
 
 		wp_register_script(
 			'suredonation-tom-select',
-			SUREDONATION_URL . 'assets/js/vendor/tom-select.min.js',
+			SUREDONATION_URL . 'assets/js/deps/tom-select.min.js',
 			[],
 			SUREDONATION_VER,
 			true
@@ -160,14 +164,14 @@ class Register {
 		// Enqueued conditionally by the phone block render only when present.
 		wp_register_style(
 			'suredonation-intl-tel-input',
-			SUREDONATION_URL . 'assets/css/vendor/intl/intlTelInput.min.css',
+			SUREDONATION_URL . 'assets/css/deps/intl/intlTelInput.min.css',
 			[],
 			SUREDONATION_VER
 		);
 
 		wp_register_script(
 			'suredonation-intl-tel-input',
-			SUREDONATION_URL . 'assets/js/vendor/intl/intTelInputWithUtils.min.js',
+			SUREDONATION_URL . 'assets/js/deps/intl/intTelInputWithUtils.min.js',
 			[],
 			SUREDONATION_VER,
 			true

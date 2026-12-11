@@ -141,7 +141,9 @@ class Phone_Markup extends Base {
 					<?php if ( $this->enable_country_filter && 'exclude' === $this->country_filter_type && ! empty( $this->exclude_countries ) ) { ?>
 						data-exclude-countries='<?php echo esc_attr( Helper::get_string_value( wp_json_encode( array_values( $this->exclude_countries ) ) ) ); ?>'
 					<?php } ?>
-					<?php echo wp_kses_post( $this->placeholder_attr ); ?>
+					<?php if ( '' !== $this->placeholder ) { ?>
+						placeholder="<?php echo esc_attr( $this->placeholder ); ?>"
+					<?php } ?>
 					autocomplete="tel"
 					inputmode="tel"
 				/>

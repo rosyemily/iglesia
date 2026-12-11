@@ -8,6 +8,7 @@
 
 namespace SureDonation\Inc\Payments\PayPal;
 
+use SureDonation\Inc\Onboarding;
 use SureDonation\Inc\Payments\Payment_Helper;
 use SureDonation\Inc\Traits\Get_Instance;
 use WP_REST_Request;
@@ -27,6 +28,29 @@ if ( ! defined( 'ABSPATH' ) ) {
  * @since 1.0.0
  */
 class PayPal_Settings {
+
+	/**
+	 * Per-user transient prefix recording where PayPal's return should land
+	 * (`'onboarding_popup'`); absent means the PayPal settings screen.
+	 *
+	 * @since 1.7.2
+	 */
+	public const CONNECT_RETURN_TRANSIENT = 'suredonation_paypal_connect_return_';
+
+	/**
+	 * Cron hook that performs the relay registration.
+	 *
+	 * @since 1.6.1
+	 */
+	public const RELAY_REGISTER_HOOK = 'suredonation_register_paypal_relay_routing';
+
+	/**
+	 * Held after a failed registration so a broken middleware is not retried
+	 * on every admin page load.
+	 *
+	 * @since 1.6.1
+	 */
+	private const RELAY_REGISTER_BACKOFF = 'suredonation_paypal_relay_backoff';
 	use Get_Instance;
 
 	/**
@@ -40,15 +64,21 @@ class PayPal_Settings {
 
 		// Intercept PayPal onboarding callback in popup window.
 		add_action( 'admin_init', [ $this, 'intercept_paypal_onboarding_callback' ] );
+		add_action( 'admin_init', [ $this, 'backfill_relay_host' ] );
+		add_action( 'admin_init', [ $this, 'maybe_register_relay_routing' ] );
+		add_action( self::RELAY_REGISTER_HOOK, [ $this, 'run_relay_registration' ] );
 
 		// Gateway registration hooks.
 		add_filter( 'suredonation_payment_gateways', [ $this, 'register_gateway' ] );
 		add_filter( 'suredonation_editor_payment_gateways', [ $this, 'register_editor_gateway' ] );
 		add_filter( 'suredonation_available_payment_methods', [ $this, 'add_paypal_availability' ], 10, 2 );
 		add_filter( 'suredonation_registered_payment_methods', [ $this, 'register_paypal_payment_method' ], 10, 2 );
+		add_filter( 'suredonation_gateway_supports_currency', [ $this, 'filter_gateway_supports_currency' ], 10, 3 );
 
-		// Enqueue PayPal SDK on donation forms.
-		add_action( 'suredonation_enqueue_form_frontend_scripts', [ $this, 'maybe_enqueue_paypal_sdk' ], 10, 2 );
+		// Frontend configuration for donation forms. The SDK itself is loaded by
+		// the form script from the runtime configuration, not enqueued here.
+		add_action( 'suredonation_enqueue_form_frontend_scripts', [ $this, 'maybe_localize_paypal_config' ], 10, 2 );
+		add_filter( 'suredonation_frontend_gateway_config', [ $this, 'add_frontend_gateway_config' ], 10, 3 );
 	}
 
 	/**
@@ -101,18 +131,21 @@ class PayPal_Settings {
 		// Single use — a failed or abandoned onboarding must be restarted.
 		delete_transient( $nonce_transient_key );
 
-		$redirect_url = PayPal_Helper::get_paypal_settings_url();
+		// Read once and drop: where this return lands is decided per connect.
+		$return_key = self::CONNECT_RETURN_TRANSIENT . get_current_user_id();
+		$return_to  = get_transient( $return_key );
+		delete_transient( $return_key );
 
 		// `environment` selects which mode's merchant ID is written below, so it
 		// must be one of the known values rather than "anything but production
 		// means sandbox".
 		if ( ! in_array( $environment, [ 'sandbox', 'production' ], true ) ) {
-			wp_safe_redirect( add_query_arg( 'paypal_error', 'invalid_environment', $redirect_url ) );
+			wp_safe_redirect( $this->get_return_redirect_url( [ 'paypal_error' => 'invalid_environment' ], $return_to ) );
 			exit;
 		}
 
 		if ( empty( $merchant_id ) ) {
-			wp_safe_redirect( add_query_arg( 'paypal_error', 'missing_merchant_id', $redirect_url ) );
+			wp_safe_redirect( $this->get_return_redirect_url( [ 'paypal_error' => 'missing_merchant_id' ], $return_to ) );
 			exit;
 		}
 
@@ -126,21 +159,44 @@ class PayPal_Settings {
 		);
 
 		if ( is_wp_error( $status_result ) ) {
-			wp_safe_redirect( add_query_arg( 'paypal_error', 'verification_failed', $redirect_url ) );
+			wp_safe_redirect( $this->get_return_redirect_url( [ 'paypal_error' => 'verification_failed' ], $return_to ) );
 			exit;
 		}
 
 		$verification = $this->verify_merchant_status( $status_result );
 		if ( true !== $verification ) {
-			wp_safe_redirect( add_query_arg( 'paypal_error', 'incomplete_onboarding', $redirect_url ) );
+			wp_safe_redirect( $this->get_return_redirect_url( [ 'paypal_error' => 'incomplete_onboarding' ], $return_to ) );
 			exit;
 		}
 
 		$this->store_merchant_connection( $merchant_id, $environment, $status_result );
 
 		// Redirect to settings page with success flag.
-		wp_safe_redirect( add_query_arg( 'paypal_connected', '1', $redirect_url ) );
+		wp_safe_redirect( $this->get_return_redirect_url( [ 'paypal_connected' => '1' ], $return_to ) );
 		exit;
+	}
+
+	/**
+	 * Where PayPal's onboarding return sends the admin.
+	 *
+	 * The PayPal settings screen by default — the exact URLs used before this
+	 * method existed — or the onboarding wizard's self-closing popup page when
+	 * the connect URL was minted for it (`CONNECT_RETURN_TRANSIENT`).
+	 *
+	 * @param array<string, string> $query_args Query args to append (`paypal_connected` or `paypal_error`).
+	 * @param mixed                 $return_to  Stored return target for this connect.
+	 * @return string Redirect URL.
+	 * @since 1.7.2
+	 */
+	private function get_return_redirect_url( array $query_args, $return_to ) {
+		if ( 'onboarding_popup' === $return_to ) {
+			return add_query_arg(
+				array_merge( [ 'sd_connect_popup' => 'paypal' ], $query_args ),
+				admin_url( 'admin.php?page=' . Onboarding::PAGE_SLUG )
+			);
+		}
+
+		return add_query_arg( $query_args, PayPal_Helper::get_paypal_settings_url() );
 	}
 
 	/**
@@ -176,6 +232,30 @@ class PayPal_Settings {
 		];
 
 		return $gateways;
+	}
+
+	/**
+	 * Refuse PayPal for a currency PayPal does not support.
+	 *
+	 * Answers free's own gateway/currency check, so validate_submission()
+	 * refuses the donation before any PayPal call: the one-time order, Pro's
+	 * PayPal subscriptions, and Pro's currency switcher all read it. Only ever
+	 * narrows the answer, so an extension that has already said no is left
+	 * alone. PayPal's list is global rather than per-country, so it never
+	 * refuses a currency PayPal would have accepted.
+	 *
+	 * @param bool   $supported Whether the gateway supports the currency so far.
+	 * @param string $gateway   Gateway slug.
+	 * @param string $currency  Currency code.
+	 * @return bool
+	 * @since 1.7.5
+	 */
+	public function filter_gateway_supports_currency( $supported, $gateway, $currency ) {
+		if ( 'paypal' !== $gateway || ! is_string( $currency ) ) {
+			return $supported;
+		}
+
+		return $supported && PayPal_Helper::is_currency_supported( $currency );
 	}
 
 	/**
@@ -218,14 +298,23 @@ class PayPal_Settings {
 	}
 
 	/**
-	 * Enqueue PayPal SDK on pages that have donation forms with PayPal enabled.
+	 * Localize the PayPal frontend configuration on donation forms that use PayPal.
+	 *
+	 * The SDK is deliberately not enqueued here. Its URL carries the merchant of
+	 * the current payment mode and the site currency, this output is stored by
+	 * full-page caches, and a cached SDK tag kept serving the previous mode's
+	 * merchant after a test/live switch. The form script fetches the URL at
+	 * runtime instead (see add_frontend_gateway_config()) and injects the SDK
+	 * itself. The render-time URL is still passed along as `sdkUrl`, but only
+	 * as the fallback the script uses when that runtime read fails — the same
+	 * role the rendered data-stripe-key plays for Stripe.
 	 *
 	 * @param int    $form_id      The donation form post ID.
-	 * @param string $form_content The form post content.
-	 * @since 1.0.0
+	 * @param string $form_content The form post content (blocks).
+	 * @since 1.5.1
 	 * @return void
 	 */
-	public function maybe_enqueue_paypal_sdk( $form_id, $form_content ) {
+	public function maybe_localize_paypal_config( $form_id, $form_content ) {
 		if ( ! PayPal_Helper::is_paypal_connected() ) {
 			return;
 		}
@@ -235,61 +324,62 @@ class PayPal_Settings {
 			return;
 		}
 
-		$mode              = Payment_Helper::get_payment_mode();
-		$partner_client_id = PayPal_Helper::get_partner_client_id();
-		$merchant_id       = PayPal_Helper::get_paypal_merchant_id( $mode );
-		$currency          = Payment_Helper::get_currency();
-
-		if ( empty( $partner_client_id ) || empty( $merchant_id ) ) {
-			return;
-		}
-
-		// Build SDK URL parameters.
-		// THIRD_PARTY: use partner's client-id + merchant-id of the connected seller.
-		$sdk_args = [
-			'client-id'   => $partner_client_id,
-			'merchant-id' => $merchant_id,
-			'currency'    => $currency,
-			'components'  => 'buttons',
-			'intent'      => 'capture',
-		];
-
-		/**
-		 * Filter PayPal SDK arguments.
-		 *
-		 * Pro adds vault=true and intent=subscription for subscription forms.
-		 *
-		 * @param array<string, string> $sdk_args SDK URL parameters.
-		 * @param int                   $form_id  The donation form post ID.
-		 * @since 1.0.0
-		 */
-		$sdk_args = apply_filters( 'suredonation_paypal_sdk_args', $sdk_args, $form_id );
-
-		$sdk_url = add_query_arg( $sdk_args, 'https://www.paypal.com/sdk/js' );
-
-		// Register PayPal SDK — use null version to prevent ?ver= being appended.
-		wp_enqueue_script(
-			'suredonation-paypal-sdk',
-			$sdk_url,
-			[],
-			null, // phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion -- PayPal CDN rejects the ?ver= query param.
-			true
-		);
-
-		// Localize PayPal configuration for frontend.
 		wp_localize_script(
 			'suredonation-form-frontend',
 			'suredonationPayPalConfig',
 			[
 				'ajaxUrl' => admin_url( 'admin-ajax.php' ),
 				'nonce'   => wp_create_nonce( 'suredonation_donation_form' ),
+				// Render-time SDK URL. Read by the script only when the runtime
+				// configuration request fails; the runtime value wins otherwise.
+				'sdkUrl'  => PayPal_Helper::get_sdk_url( $form_id ),
+				'sdkUrls' => PayPal_Helper::get_sdk_urls( $form_id ),
 				'errors'  => [
-					'generic'   => __( 'An error occurred while processing your PayPal payment. Please try again.', 'suredonation' ),
-					'cancelled' => __( 'Payment was cancelled.', 'suredonation' ),
-					'notLoaded' => __( 'PayPal SDK failed to load. Please refresh the page.', 'suredonation' ),
+					'generic'     => __( 'An error occurred while processing your PayPal payment. Please try again.', 'suredonation' ),
+					'cancelled'   => __( 'Payment was cancelled.', 'suredonation' ),
+					'notLoaded'   => __( 'PayPal SDK failed to load. Please refresh the page.', 'suredonation' ),
+					// Shown when the server reports that PayPal is not connected
+					// for the current payment mode, typically a page cached
+					// before the mode was switched.
+					'unavailable' => __( 'PayPal is not available right now. Please choose another payment method.', 'suredonation' ),
+					// The donor switched between one-time and recurring while
+					// PayPal's approval window was open, so what came back does
+					// not match what the form is now set to.
+					'typeChanged' => __( 'The donation type changed while PayPal was open. Please reload the page and try again.', 'suredonation' ),
+					// The form was submitted without the PayPal button (Enter in
+					// a field), which cannot take a PayPal payment.
+					'useButton'   => __( 'Please use the PayPal button to complete your donation.', 'suredonation' ),
 				],
 			]
 		);
+	}
+
+	/**
+	 * Add the PayPal section to the runtime gateway configuration.
+	 *
+	 * @param array<string, mixed> $config  Configuration keyed for the frontend script.
+	 * @param int                  $form_id Donation form post ID.
+	 * @param string               $mode    Current payment mode.
+	 * @return array<string, mixed>
+	 * @since 1.5.1
+	 */
+	public function add_frontend_gateway_config( $config, $form_id, $mode ) {
+		$sdk_urls = PayPal_Helper::get_sdk_urls( $form_id, $mode );
+
+		// `sdkUrl` stays the single URL the form would have rendered with, so a
+		// script from before the two-build split keeps working. `sdkUrls` is what
+		// a current script reads: a form the donor can switch between one-time and
+		// recurring needs both intents loaded at once.
+		$sdk_url = '' !== $sdk_urls['subscription'] ? $sdk_urls['subscription'] : $sdk_urls['capture'];
+
+		$config['paypal'] = '' !== $sdk_url
+			? [
+				'sdkUrl'  => $sdk_url,
+				'sdkUrls' => $sdk_urls,
+			]
+			: null;
+
+		return $config;
 	}
 
 	/**
@@ -318,6 +408,18 @@ class PayPal_Settings {
 				'methods'             => WP_REST_Server::READABLE,
 				'callback'            => [ $this, 'get_connect_url' ],
 				'permission_callback' => [ $this, 'check_permissions' ],
+				'args'                => [
+					// Where PayPal's return lands. Empty keeps the PayPal settings
+					// screen; 'onboarding_popup' lands on the onboarding wizard's
+					// self-closing popup page.
+					'return_to' => [
+						'type'              => 'string',
+						'required'          => false,
+						'default'           => '',
+						'enum'              => [ '', 'onboarding_popup' ],
+						'validate_callback' => 'rest_validate_request_arg',
+					],
+				],
 			]
 		);
 
@@ -449,7 +551,11 @@ class PayPal_Settings {
 	 * @since 1.0.0
 	 */
 	public function get_connect_url( $request ) {
-		unset( $request );
+		$return_to = $request instanceof WP_REST_Request ? $request->get_param( 'return_to' ) : '';
+		$return_to = is_string( $return_to ) ? $return_to : '';
+
+		/** This action is documented in inc/payments/stripe/stripe-settings.php */
+		do_action( 'suredonation_gateway_connect_started', 'paypal', $return_to );
 
 		$mode        = Payment_Helper::get_payment_mode();
 		$environment = PayPal_Helper::get_middleware_environment( $mode );
@@ -526,9 +632,14 @@ class PayPal_Settings {
 			$settings['paypal_test_hmac_secret'] = $hmac_secret;
 		}
 
-		// Store partner_client_id for PayPal JS SDK (needed for THIRD_PARTY integration).
-		if ( ! empty( $result['partner_client_id'] ) ) {
-			$settings['partner_client_id'] = sanitize_text_field( $result['partner_client_id'] );
+		// Store partner_client_id for PayPal JS SDK (needed for THIRD_PARTY
+		// integration), keyed by mode — sandbox and production are separate
+		// PayPal applications, so a shared key let one mode clobber the other.
+		// Typed as well as non-empty: this is a decoded remote response, and
+		// sanitize_text_field() expects a string.
+		if ( ! empty( $result['partner_client_id'] ) && is_string( $result['partner_client_id'] ) ) {
+			$client_id_key              = 'live' === $mode ? 'partner_client_id_live' : 'partner_client_id_test';
+			$settings[ $client_id_key ] = sanitize_text_field( $result['partner_client_id'] );
 		}
 
 		PayPal_Helper::update_all_paypal_settings( $settings );
@@ -540,6 +651,15 @@ class PayPal_Settings {
 		// Bind the onboarding session to this admin so the returning redirect
 		// cannot be forged (CSRF) by a cross-site request in their browser.
 		set_transient( 'suredonation_paypal_connect_nonce_' . get_current_user_id(), $connect_nonce, HOUR_IN_SECONDS );
+
+		// Where the return handler sends this admin. Reset on every mint so a
+		// connect started from settings never inherits an onboarding return.
+		$return_key = self::CONNECT_RETURN_TRANSIENT . get_current_user_id();
+		if ( 'onboarding_popup' === $return_to ) {
+			set_transient( $return_key, $return_to, HOUR_IN_SECONDS );
+		} else {
+			delete_transient( $return_key );
+		}
 
 		return new WP_REST_Response(
 			[
@@ -718,21 +838,41 @@ class PayPal_Settings {
 
 		$settings = PayPal_Helper::get_all_paypal_settings();
 
+		// The account snapshot and the webhook failure both describe a connection
+		// that no longer exists, so they go with it rather than being reported
+		// against whatever is connected next.
 		if ( 'live' === $mode ) {
 			$settings['paypal_live_connected']   = false;
 			$settings['paypal_live_merchant_id'] = '';
-			$settings['webhook_live_secret']     = '';
-			$settings['webhook_live_url']        = '';
-			$settings['webhook_live_id']         = '';
+			// Legacy: nothing writes this any more, but an old install may still
+			// hold a value and a secret must not outlive a disconnect.
+			$settings['webhook_live_secret']       = '';
+			$settings['webhook_live_url']          = '';
+			$settings['webhook_live_id']           = '';
+			$settings['webhook_live_error']        = '';
+			$settings['paypal_live_account_state'] = [];
 		} else {
-			$settings['paypal_sandbox_connected'] = false;
-			$settings['paypal_test_merchant_id']  = '';
-			$settings['webhook_test_secret']      = '';
-			$settings['webhook_test_url']         = '';
-			$settings['webhook_test_id']          = '';
+			$settings['paypal_sandbox_connected']  = false;
+			$settings['paypal_test_merchant_id']   = '';
+			$settings['webhook_test_secret']       = '';
+			$settings['webhook_test_url']          = '';
+			$settings['webhook_test_id']           = '';
+			$settings['webhook_test_error']        = '';
+			$settings['paypal_test_account_state'] = [];
 		}
 
 		PayPal_Helper::update_all_paypal_settings( $settings );
+
+		// Retire the relay registration too. The binding itself is deliberately
+		// kept (reconnecting reuses it), so without this the fingerprint would
+		// still match and a reconnect would never re-register.
+		delete_option( 'suredonation_paypal_relay_registered_' . $mode );
+		delete_option( 'suredonation_paypal_relay_claim_cursor_' . $mode );
+		delete_option( 'suredonation_paypal_relay_host_' . $mode );
+
+		// An admin who hits a middleware failure and reconnects to fix it
+		// should not then wait out the backoff.
+		delete_transient( self::RELAY_REGISTER_BACKOFF );
 
 		$response = [
 			'success' => true,
@@ -757,6 +897,212 @@ class PayPal_Settings {
 	}
 
 	/**
+	 * Record the host for sites that registered before the guard existed.
+	 *
+	 * Those sites already match their fingerprint, so they never re-register and
+	 * the host is never written -- leaving the guard skipping on an empty value
+	 * for exactly the installs it should protect. Backfilled on an admin load,
+	 * which is the original host: a copy taken later then mismatches, where
+	 * waiting for the next registration would have recorded whichever host
+	 * happened to register first.
+	 *
+	 * Runs once per mode. It writes only where a registration is already on
+	 * record, so it cannot invent a binding for a site that never had one.
+	 *
+	 * @return void
+	 * @since 1.6.1
+	 */
+	public function backfill_relay_host() {
+		if ( wp_doing_ajax() || wp_doing_cron() || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+
+		foreach ( [ 'test', 'live' ] as $mode ) {
+			$registered = get_option( 'suredonation_paypal_relay_registered_' . $mode );
+			$host       = get_option( 'suredonation_paypal_relay_host_' . $mode );
+
+			if ( empty( $registered ) || ! empty( $host ) ) {
+				continue;
+			}
+
+			PayPal_Webhook::record_relay_host( $mode );
+		}
+	}
+
+	/**
+	 * Register this site with the webhook relay when its address changes.
+	 *
+	 * The middleware cannot forward to a site whose endpoint it has never been
+	 * told, and nothing else records it -- so a site that never registers is
+	 * silently unreachable, which is the same failure as the old slot cap in a
+	 * new place. Registering on an admin request rather than behind a button
+	 * means an admin chasing "recurring is broken" fixes it by loading a page.
+	 *
+	 * Keyed on a hash of the endpoint and binding rather than a version, so it
+	 * re-runs exactly when the answer changes -- a domain move, a reconnect, a
+	 * staging clone -- and stays quiet otherwise. Same shape as the Stripe
+	 * webhook-event sync in stripe-settings.php, including the context guards:
+	 * admin_init also fires on admin-ajax.php, and the whole donation flow runs
+	 * through nopriv ajax actions, so a donor's payment request reaches here.
+	 *
+	 * @return void
+	 * @since 1.6.1
+	 */
+	public function maybe_register_relay_routing() {
+		if ( wp_doing_ajax() || wp_doing_cron() || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+
+		// Cheapest check first: the fingerprint is a single option read, while
+		// the backoff transient costs two uncached queries. Most page loads on
+		// most sites take this exit.
+		if ( ! $this->relay_registration_pending() ) {
+			return;
+		}
+
+		// While the backoff is held the last run failed, and rescheduling on
+		// each pageview would queue an event that immediately returns.
+		if ( get_transient( self::RELAY_REGISTER_BACKOFF ) ) {
+			return;
+		}
+
+		if ( ! wp_next_scheduled( self::RELAY_REGISTER_HOOK ) ) {
+			wp_schedule_single_event( time(), self::RELAY_REGISTER_HOOK );
+		}
+	}
+
+	/**
+	 * Whether any mode still needs to be registered with the relay.
+	 *
+	 * Kept free of remote calls: this runs on every admin page load, and the
+	 * work itself belongs on cron.
+	 *
+	 * @return bool
+	 * @since 1.6.1
+	 */
+	private function relay_registration_pending() {
+		foreach ( [ 'test', 'live' ] as $mode ) {
+			$signature = $this->relay_signature_for( $mode );
+
+			if ( false !== $signature
+				&& get_option( 'suredonation_paypal_relay_registered_' . $mode ) !== $signature ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+
+	/**
+	 * The registration fingerprint for a mode, or false if it must not register.
+	 *
+	 * A site that already owns a PayPal webhook is deliberately excluded. Its
+	 * own webhook still delivers, so registering for the relay as well would
+	 * have PayPal send one event and the middleware forward the same event
+	 * again -- two deliveries, and the donor receives two receipts. Existing
+	 * sites move across only when their own webhook is removed first, which
+	 * makes this change a no-op for every currently connected site.
+	 *
+	 * @param string $mode Payment mode ('test' or 'live').
+	 * @return string|false Fingerprint, or false when this mode must not register.
+	 * @since 1.6.1
+	 */
+	private function relay_signature_for( $mode ) {
+		// A disconnected or half-onboarded site must not register. disconnect()
+		// keeps the binding and deletes the registered option, so without this
+		// the next admin load re-registers an endpoint that
+		// validate_relay_signature() will then refuse deliveries for.
+		if ( ! PayPal_Helper::is_paypal_connected( $mode ) ) {
+			return false;
+		}
+
+		if ( '' === PayPal_Helper::get_tracking_id( $mode ) ) {
+			return false;
+		}
+
+		// Deliberately NOT gated on an existing webhook_id. A stored id is not
+		// evidence of a working webhook -- ids outlive the webhooks they name,
+		// and a site whose webhook was removed at PayPal would be excluded from
+		// the relay while receiving nothing at all. Sites that do still have one
+		// briefly receive each event twice during migration; every handler
+		// dedupes, and the site's own webhook is removed once it is routable.
+		// A binding travels with the database. Restore production onto another
+		// host and the tracking id and secret come with it, so this site can
+		// sign a registration as production and repoint the live webhook stream
+		// at itself -- production then receives nothing, silently, while the
+		// copy processes real donations.
+		//
+		// The host is recorded by register_routing() on every successful
+		// registration, whichever route made it. A change is a legitimate domain
+		// move OR a copy, and they are indistinguishable from here, so
+		// auto-registration stops and an admin re-connects. First registration is
+		// unaffected: nothing is recorded yet, so nothing mismatches.
+		// Same check register_routing() applies, kept in one place.
+		if ( ! PayPal_Webhook::host_matches_binding( $mode ) ) {
+			return false;
+		}
+
+		return md5(
+			PayPal_Helper::get_webhook_url( $mode ) . '|' . PayPal_Helper::get_tracking_id( $mode )
+		);
+	}
+
+	/**
+	 * Register this site with the relay. Runs on cron, never in a page load.
+	 *
+	 * @return void
+	 * @since 1.6.1
+	 */
+	public function run_relay_registration() {
+		if ( get_transient( self::RELAY_REGISTER_BACKOFF ) ) {
+			return;
+		}
+
+		$failed = false;
+
+		foreach ( [ 'test', 'live' ] as $mode ) {
+			$signature = $this->relay_signature_for( $mode );
+
+			if ( false === $signature || get_option( 'suredonation_paypal_relay_registered_' . $mode ) === $signature ) {
+				continue;
+			}
+
+			$cursor_option = 'suredonation_paypal_relay_claim_cursor_' . $mode;
+			$cursor_stored = get_option( $cursor_option, 0 );
+			$result        = PayPal_Webhook::register_routing( $mode, is_numeric( $cursor_stored ) ? (int) $cursor_stored : 0 );
+
+			// Only record success. A transient middleware failure must be
+			// retried rather than remembered as done, which would leave the
+			// site permanently unroutable.
+			if ( is_wp_error( $result ) ) {
+				$failed = true;
+				continue;
+			}
+
+			// Claims are sent a page at a time. Advance the cursor and leave the
+			// fingerprint unwritten so the next run continues; a full page means
+			// there is probably another behind it.
+			$claimed = isset( $result['claim_count'] ) && is_numeric( $result['claim_count'] ) ? (int) $result['claim_count'] : 0;
+			$cursor  = isset( $result['claim_cursor'] ) && is_numeric( $result['claim_cursor'] ) ? (int) $result['claim_cursor'] : 0;
+
+			if ( $claimed > 0 && $cursor > 0 ) {
+				update_option( $cursor_option, $cursor, false );
+				continue;
+			}
+
+			// Nothing left to claim: the endpoint is registered and the backlog
+			// is drained, so stop re-running until something actually changes.
+			delete_option( $cursor_option );
+			update_option( 'suredonation_paypal_relay_registered_' . $mode, $signature, false );
+		}
+
+		if ( $failed ) {
+			set_transient( self::RELAY_REGISTER_BACKOFF, true, HOUR_IN_SECONDS );
+		}
+	}
+
+	/**
 	 * Create PayPal webhook.
 	 *
 	 * @param WP_REST_Request $request Request object.
@@ -775,10 +1121,26 @@ class PayPal_Settings {
 			);
 		}
 
-		return new WP_REST_Response(
-			array_merge( [ 'success' => true ], $result ),
-			200
-		);
+		// create_webhook() registers the endpoint but stops there: it reaches the
+		// middleware's legacy route, which does not accept subscription claims,
+		// and it records no host. Both matter -- without the claims, renewals for
+		// subscriptions that predate the relay stay unrouted; without the host,
+		// the guard that stops a restored database repointing the live stream
+		// has nothing to compare against.
+		//
+		// So finish the job on the same click, through the path every other
+		// route already uses. Failure here is not fatal to the response: the
+		// endpoint is registered either way, and cron retries the rest.
+		$relay = PayPal_Webhook::register_routing( $mode );
+
+		$response = array_merge( [ 'success' => true ], $result );
+
+		// Tell the client what actually happened. The webhook id is empty under
+		// the relay -- nothing creates one any more -- so a UI keyed on that
+		// alone reports "not connected" immediately after a successful call.
+		$response['relay_registered'] = ! is_wp_error( $relay );
+
+		return new WP_REST_Response( $response, 200 );
 	}
 
 	/**
@@ -892,16 +1254,93 @@ class PayPal_Settings {
 			$settings['account_name'] = sanitize_text_field( $status_result['legal_name'] );
 		}
 
-		// Store partner_client_id permanently (needed for PayPal JS SDK).
+		// Store partner_client_id permanently (needed for PayPal JS SDK), keyed
+		// by mode — see PayPal_Helper::get_partner_client_id(). The transient was
+		// always per-environment; only the persisted value was not.
 		$partner_client_id = get_transient( 'suredonation_paypal_partner_client_id_' . $environment );
 		if ( ! empty( $partner_client_id ) && is_string( $partner_client_id ) ) {
-			$settings['partner_client_id'] = sanitize_text_field( $partner_client_id );
+			$client_id_key              = 'live' === $mode ? 'partner_client_id_live' : 'partner_client_id_test';
+			$settings[ $client_id_key ] = sanitize_text_field( $partner_client_id );
 			delete_transient( 'suredonation_paypal_partner_client_id_' . $environment );
 		}
 
+		// What PayPal says about the account's ability to take money. Captured on
+		// every connect, so reconnecting refreshes it — account state changes
+		// after onboarding, and a snapshot from months ago is not evidence.
+		$state_key              = 'live' === $mode ? 'paypal_live_account_state' : 'paypal_test_account_state';
+		$settings[ $state_key ] = $this->extract_account_state( $status_result );
+
 		PayPal_Helper::update_all_paypal_settings( $settings );
 
-		// Create webhook.
+		// Create webhook. The return value is not used here, but the failure
+		// reason is recorded by create_webhook() itself and surfaced on the
+		// settings screen — connecting must not report success while silently
+		// leaving the site with no webhook.
 		PayPal_Webhook::create_webhook( $mode );
+
+		// And register for relay routing here, not only on cron. Registration is
+		// the ONLY thing that makes a relayed site reachable, and a site with
+		// DISABLE_WP_CRON and no system cron would otherwise sit unreachable
+		// with every donation stuck pending and no receipt -- silently. Cron
+		// remains the self-heal for a later address change.
+		if ( PayPal_Helper::is_paypal_connected( $mode ) ) {
+			PayPal_Webhook::register_routing( $mode );
+		}
+	}
+
+	/**
+	 * Reduce a merchant/status response to the account facts worth keeping.
+	 *
+	 * The middleware passes PayPal's merchant-integrations record through
+	 * unchanged. Onboarding read two fields from it and dropped the rest, so
+	 * nothing could later explain why an account that reported Connected could
+	 * not actually be paid — the failure only appeared at capture time, as
+	 * PAYEE_ACCOUNT_NOT_VERIFIED, in a branch that logged nothing.
+	 *
+	 * Only facts are stored; whether they amount to a problem is decided by
+	 * PayPal_Helper::get_account_blockers().
+	 *
+	 * @param array<string, mixed> $status_result Merchant status from the middleware.
+	 * @return array<string, mixed> Normalised account state.
+	 * @since 1.5.1
+	 */
+	private function extract_account_state( $status_result ) {
+		$state = [
+			'payments_receivable'     => true === ( $status_result['payments_receivable'] ?? null ),
+			'primary_email_confirmed' => true === ( $status_result['primary_email_confirmed'] ?? null ),
+			'capabilities'            => [],
+			'products'                => [],
+			'checked_at'              => time(),
+		];
+
+		// PayPal reports these as lists of objects; flattened to name => status
+		// so a lookup does not have to walk the list.
+		$capabilities = $status_result['capabilities'] ?? [];
+		if ( is_array( $capabilities ) ) {
+			foreach ( $capabilities as $capability ) {
+				if ( ! is_array( $capability ) || empty( $capability['name'] ) || ! is_string( $capability['name'] ) ) {
+					continue;
+				}
+
+				$status = isset( $capability['status'] ) && is_string( $capability['status'] ) ? $capability['status'] : '';
+
+				$state['capabilities'][ sanitize_text_field( $capability['name'] ) ] = sanitize_text_field( $status );
+			}
+		}
+
+		$products = $status_result['products'] ?? [];
+		if ( is_array( $products ) ) {
+			foreach ( $products as $product ) {
+				if ( ! is_array( $product ) || empty( $product['name'] ) || ! is_string( $product['name'] ) ) {
+					continue;
+				}
+
+				$vetting = isset( $product['vetting_status'] ) && is_string( $product['vetting_status'] ) ? $product['vetting_status'] : '';
+
+				$state['products'][ sanitize_text_field( $product['name'] ) ] = sanitize_text_field( $vetting );
+			}
+		}
+
+		return $state;
 	}
 }

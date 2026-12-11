@@ -9,6 +9,7 @@ namespace SureDonation\Inc\Admin;
 
 use SureDonation\Inc\Campaign_Templates\Campaign_Templates;
 use SureDonation\Inc\Campaigns\Campaign_Cpt;
+use SureDonation\Inc\Emails\Email_Reports;
 use SureDonation\Inc\Helper;
 use SureDonation\Inc\Payments\Offline\Offline_Helper;
 use SureDonation\Inc\Payments\Payment_Helper;
@@ -28,6 +29,16 @@ if ( ! defined( 'ABSPATH' ) ) {
  * @since 1.0.0
  */
 class Analytics {
+	/**
+	 * Ajax action backing the deactivation-survey checkbox.
+	 *
+	 * Shared between the survey config that declares it and the handler that
+	 * serves it, so the two cannot drift.
+	 *
+	 * @since 1.7.0
+	 */
+	public const UNINSTALL_PREF_ACTION = 'suredonation_set_uninstall_pref';
+
 	use Get_Instance;
 
 	/**
@@ -43,10 +54,39 @@ class Analytics {
 	 * @since 1.3.0
 	 */
 	public const TRACKED_EVENTS = [
-		'configure_gateway' => 'configure_gateway_notice_react_cta',
-		'webhook'           => 'webhook_notice_react_cta',
-		'test_mode'         => 'test_mode_notice_react_cta',
-		'quick_access'      => 'quick_access_configure_gateway_react_cta',
+		'configure_gateway'            => 'configure_gateway_notice_react_cta',
+		'webhook'                      => 'webhook_notice_react_cta',
+		'test_mode'                    => 'test_mode_notice_react_cta',
+		'quick_access'                 => 'quick_access_configure_gateway_react_cta',
+		// The PayPal settings panel warns when PayPal has told us the connected
+		// account cannot be paid. The CTA sends the merchant to PayPal to finish
+		// setup; the dismiss says they saw it and moved on, which is worth
+		// separating from never having seen it.
+		'paypal_account'               => 'paypal_account_warning_react_cta',
+		'paypal_account_x'             => 'paypal_account_warning_react_dismiss',
+		'paypal_webhook_x'             => 'paypal_webhook_error_react_dismiss',
+		// The Stripe settings panel warns when Stripe has told us the connected
+		// account cannot charge cards. The CTA sends the site owner to their
+		// Stripe dashboard to resolve it; the dismiss says they saw it and moved
+		// on, which is worth separating from never having seen it.
+		'stripe_account'               => 'stripe_account_warning_react_cta',
+		'stripe_account_x'             => 'stripe_account_warning_react_dismiss',
+		// The form-side capability notices link here with ?sd_notice=, so the
+		// settings screen records that one of them is what brought the admin
+		// over. Their own page is a public donation form, which is no place to
+		// be loading a tracker.
+		'stripe_capability'            => 'stripe_capability_notice_cta',
+		// The other three donation-form notices reach the settings screen the
+		// same way. Their own page is a public donation form, which is no place
+		// to be loading a tracker, so the CTA carries a marker and the arrival
+		// is what gets recorded.
+		'frontend_test_mode'           => 'frontend_test_mode_notice_cta',
+		'frontend_gateway_unavailable' => 'frontend_gateway_unavailable_notice_cta',
+		'frontend_gateway_setup'       => 'frontend_gateway_setup_notice_cta',
+		// Not a notice: the first time a site opens a campaign in the React
+		// campaign screen (src/pages/campaigns/Campaign.js), the counterpart
+		// of first_campaign_editor_opened, which covers only the block editor.
+		'campaign_page'                => 'first_campaign_page_opened',
 	];
 
 	/**
@@ -85,6 +125,9 @@ class Analytics {
 		// REST route the React admin app calls to record notice/UI clicks.
 		add_action( 'rest_api_init', [ $this, 'register_routes' ] );
 
+		// Saves the uninstall preference from the deactivation survey checkbox.
+		add_action( 'wp_ajax_' . self::UNINSTALL_PREF_ACTION, [ $this, 'save_uninstall_preference' ] );
+
 		add_filter( 'bsf_core_stats', [ $this, 'add_suredonation_analytics_data' ] );
 
 		// Keep analytics sends (and their stat queries) off the frontend.
@@ -93,6 +136,8 @@ class Analytics {
 		// Event tracking hooks. Registered outside is_admin() on purpose —
 		// onboarding completion and campaign publishes fire during REST requests.
 		add_action( 'suredonation_onboarding_user_details_saved', [ $this, 'track_onboarding_completed' ] );
+		add_action( 'suredonation_onboarding_status_saved', [ $this, 'track_onboarding_outcome' ], 10, 2 );
+		add_action( 'suredonation_gateway_connect_started', [ $this, 'track_gateway_connect_started' ], 10, 2 );
 		add_action( 'suredonation_campaign_tour_shown', [ $this, 'track_campaign_tour_shown' ] );
 		add_action( 'suredonation_campaign_tour_outcome', [ $this, 'track_campaign_tour_outcome' ], 10, 2 );
 		add_action( 'suredonation_campaign_template_picker_opened', [ $this, 'track_campaign_template_picker_opened' ] );
@@ -154,6 +199,27 @@ class Analytics {
 								'popup_description' => __( 'If you have a moment, please share why you are deactivating SureDonation:', 'suredonation' ),
 								'show_on_screens'   => [ 'plugins' ],
 								'plugin_version'    => SUREDONATION_VER,
+
+								/*
+								 * Offers the uninstall preference at the moment
+								 * the decision is being made. This is the only
+								 * surface for the flag, so the copy has to
+								 * carry the whole promise on its own.
+								 *
+								 * Only offered to someone who could act on it,
+								 * so the control is never rendered for a user
+								 * the handler would reject.
+								 */
+								'extra_options'     => current_user_can( 'manage_options' ) ? [
+									[
+										'type'        => 'checkbox',
+										'name'        => 'remove_settings_on_uninstall',
+										'label'       => __( 'Check this to remove your settings, payment gateway connections and preferences when you delete SureDonation. Note: Donations, donors and receipts are never deleted.', 'suredonation' ),
+										'checked'     => (bool) Helper::get_suredonation_option( 'remove_settings_on_uninstall', false ),
+										'ajax_action' => self::UNINSTALL_PREF_ACTION,
+										'nonce'       => wp_create_nonce( self::UNINSTALL_PREF_ACTION ),
+									],
+								] : [],
 							],
 						]
 					),
@@ -161,6 +227,37 @@ class Analytics {
 				],
 			]
 		);
+	}
+
+	/**
+	 * Save the uninstall preference set from the deactivation survey.
+	 *
+	 * Writing this does not deactivate or delete anything: it only records what
+	 * should happen if the plugin is deleted later. It stays reversible - the
+	 * box reflects the stored value next time the popup opens.
+	 *
+	 * The library posts the value as the string '1' or '0' on change, so this
+	 * compares strictly. A cast would read "no" as consent, which is the same
+	 * trap that forced an explicit validate_callback onto the REST route.
+	 *
+	 * @return void
+	 * @since 1.7.0
+	 */
+	public function save_uninstall_preference() {
+
+		if ( ! check_ajax_referer( self::UNINSTALL_PREF_ACTION, 'security', false ) ) {
+			wp_send_json_error( [ 'message' => __( 'Invalid nonce.', 'suredonation' ) ], 403 );
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( [ 'message' => __( 'You do not have permission to change this setting.', 'suredonation' ) ], 403 );
+		}
+
+		$checked = isset( $_POST['checked'] ) ? sanitize_text_field( wp_unslash( $_POST['checked'] ) ) : '';
+
+		Helper::update_suredonation_option( 'remove_settings_on_uninstall', '1' === $checked );
+
+		wp_send_json_success();
 	}
 
 	/**
@@ -285,6 +382,8 @@ class Analytics {
 
 		$privacy_settings = Privacy_Settings::get_settings();
 
+		$email_reports_settings = Email_Reports::get_settings();
+
 		// Computed once: the headline total below is derived from the same rows.
 		$template_usage = $this->get_campaign_template_usage();
 
@@ -300,6 +399,15 @@ class Analytics {
 				'forms_with_image_block'          => $this->get_image_block_form_count(),
 				'posts_with_social_sharing_block' => $this->get_social_sharing_block_count(),
 				'stripe_accounts_count'           => count( Stripe_Helper::get_all_accounts() ),
+				// Activation funnel: campaigns created (any non-trashed status,
+				// since template campaigns start as drafts) against campaigns
+				// that received at least one successful test donation. Counts,
+				// not events: event dedup is by name, so it can't record one
+				// entry per campaign. The test count is an approximation: it
+				// skips standalone forms (campaign_id 0) and later-refunded
+				// tests, but still includes campaigns trashed after testing.
+				'campaigns_created'               => $this->get_campaigns_created_count( $campaign_counts ),
+				'campaigns_with_test_donation'    => $aggregates['campaigns_with_test'],
 				// Campaigns started from a gallery template — excludes both the
 				// scratch path and the `general` fallback, so this is the count
 				// of campaigns that actually adopted a cause template.
@@ -323,6 +431,11 @@ class Analytics {
 				'contact_consent_enabled'      => ! empty( $privacy_settings['contact_consent_field'] ),
 				'privacy_policy_field_enabled' => ! empty( $privacy_settings['privacy_policy_field'] ),
 				'terms_field_enabled'          => ! empty( $privacy_settings['terms_conditions_field'] ),
+				// Scheduled sends only go out in live mode, so read this
+				// against the payment_mode already on the KPI records to tell
+				// sites actually receiving a report from sites where it is on
+				// but paused.
+				'email_reports_enabled'        => ! empty( $email_reports_settings['enabled'] ),
 			],
 			'data_retention_period'   => isset( $privacy_settings['minimum_data_retention_period'] ) ? Helper::get_string_value( $privacy_settings['minimum_data_retention_period'] ) : 'none',
 			'block_usage'             => $this->get_block_usage(),
@@ -337,6 +450,9 @@ class Analytics {
 		if ( ! empty( $kpi_data ) ) {
 			$plugin_data['kpi_records'] = $kpi_data;
 		}
+
+		// Queue the sale bar's running counts before the flush below picks them up.
+		$this->track_bfcm_banner();
 
 		// Flush pending events into payload (only if any exist).
 		$events = self::events();
@@ -354,6 +470,42 @@ class Analytics {
 		$stats_data['plugin_data']['suredonation'] = $plugin_data;
 
 		return $stats_data;
+	}
+
+	/**
+	 * Queue the sale bar's counts as a `bfcm_2026_banner` event.
+	 *
+	 * One property per action and sale period (`shown_black_friday`,
+	 * `click_cyber_monday`, `dismiss_final_hours`, ...); the value is the total
+	 * clicks. Not queued until the bar has counted something. Forced, so the
+	 * running totals are re-sent every cycle, until Promotion::is_reporting()
+	 * says the reporting window after the sale has closed. Same event shape as
+	 * the SureForms sale bar.
+	 *
+	 * Temporary: remove with Promotion in the first release after the sale.
+	 *
+	 * @since 1.7.3
+	 * @return void
+	 */
+	private function track_bfcm_banner() {
+		$events = self::events();
+		if ( null === $events || ! Promotion::get_instance()->is_reporting() ) {
+			return;
+		}
+
+		$stats      = Promotion::get_instance()->get_stats();
+		$properties = [];
+		foreach ( $stats as $action => $phases ) {
+			foreach ( $phases as $phase => $count ) {
+				$properties[ $action . '_' . str_replace( '-', '_', $phase ) ] = $count;
+			}
+		}
+
+		if ( 0 === array_sum( $properties ) ) {
+			return;
+		}
+
+		$events->track( 'bfcm_2026_banner', (string) array_sum( $stats['click'] ), $properties, true );
 	}
 
 	/**
@@ -381,6 +533,10 @@ class Analytics {
 	 * The payload contains PII (name/email) — only the opt-in flag is
 	 * forwarded to analytics.
 	 *
+	 * Despite the name, this marks the lead-capture step, which Pro sites
+	 * never see. Finishing or leaving the wizard is `onboarding_finished` /
+	 * `onboarding_exited` (track_onboarding_outcome()).
+	 *
 	 * @param array<string, mixed> $payload Sanitized onboarding payload.
 	 * @return void
 	 * @since 1.0.0
@@ -399,6 +555,85 @@ class Analytics {
 			[
 				'opted_in' => ! empty( $payload['opted_in'] ) ? 'yes' : 'no',
 			]
+		);
+	}
+
+	/**
+	 * Track how the setup wizard ended: finished, or exited part-way.
+	 *
+	 * Two event names rather than one with the outcome as its value: dedup
+	 * is by name, so a site that exits and later comes back to finish
+	 * reports both. The exit carries the step it happened on as its value.
+	 *
+	 * @param string               $completed 'yes' when finished, 'no' when exited early.
+	 * @param array<string, mixed> $analytics Allowlisted wizard data from the set-status request.
+	 * @return void
+	 * @since 1.7.5
+	 */
+	public function track_onboarding_outcome( $completed, $analytics ) {
+		$events = self::events();
+		if ( null === $events ) {
+			return;
+		}
+
+		$analytics = is_array( $analytics ) ? $analytics : [];
+		$exit_step = isset( $analytics['exit_step'] ) && is_string( $analytics['exit_step'] ) ? $analytics['exit_step'] : '';
+		unset( $analytics['exit_step'] );
+
+		$properties = array_merge(
+			array_map( 'strval', array_filter( $analytics, 'is_scalar' ) ),
+			[
+				// Server-side truth, not the wizard's own label: a gateway
+				// connected outside the wizard counts too.
+				'gateway_connected' => Payment_Helper::is_any_gateway_connected() ? 'yes' : 'no',
+				'pro_active'        => defined( 'SUREDONATION_PRO_VER' ) ? 'yes' : 'no',
+			]
+		);
+
+		if ( 'yes' === $completed ) {
+			$events->track( 'onboarding_finished', '', $properties );
+			return;
+		}
+
+		$events->track( 'onboarding_exited', $exit_step, $properties );
+	}
+
+	/**
+	 * Track the first time an admin starts connecting each payment gateway.
+	 *
+	 * One event per gateway, since dedup is by name: a single event with the
+	 * gateway as its value would keep whichever gateway came first. Against
+	 * `stripe_connected` / `paypal_connected`, this splits admins who never
+	 * clicked Connect from admins who left the gateway's own flow.
+	 *
+	 * First click only: the value (`settings` / `onboarding`) and the
+	 * `payment_mode` property describe the site's first Connect click for
+	 * that gateway and never change afterwards. A later click from another
+	 * screen or in another mode is not recorded. Whether a live connection
+	 * followed is answered by `paypal_connected_live` / `stripe_connected_live`.
+	 *
+	 * @param string $gateway   Gateway slug: 'stripe' or 'paypal'.
+	 * @param string $return_to Where the flow returns: '' for the settings
+	 *                          screen, 'onboarding*' for the setup wizard.
+	 * @return void
+	 * @since 1.7.5
+	 */
+	public function track_gateway_connect_started( $gateway, $return_to = '' ) {
+		if ( ! in_array( $gateway, [ 'stripe', 'paypal' ], true ) ) {
+			return;
+		}
+
+		$events = self::events();
+		if ( null === $events ) {
+			return;
+		}
+
+		$source = is_string( $return_to ) && 0 === strpos( $return_to, 'onboarding' ) ? 'onboarding' : 'settings';
+
+		$events->track(
+			$gateway . '_connect_started',
+			$source,
+			[ 'payment_mode' => Payment_Helper::get_payment_mode() ]
 		);
 	}
 
@@ -632,6 +867,7 @@ class Analytics {
 			'anonymous_completed'    => 0,
 			'fees_covered_completed' => 0,
 			'refunded'               => 0,
+			'campaigns_with_test'    => 0,
 		];
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Single aggregate query on a custom table, request-cached in a static.
@@ -643,7 +879,8 @@ class Analytics {
 					COALESCE(SUM(subscription_id IS NOT NULL AND subscription_id <> ''),0) AS recurring,
 					COALESCE(SUM(is_anonymous = 1 AND payment_status = 'completed'),0) AS anonymous_completed,
 					COALESCE(SUM(fees_covered > 0 AND payment_status = 'completed'),0) AS fees_covered_completed,
-					COALESCE(SUM(payment_status IN ('refunded','partially_refunded')),0) AS refunded
+					COALESCE(SUM(payment_status IN ('refunded','partially_refunded')),0) AS refunded,
+					COUNT(DISTINCT CASE WHEN payment_status = 'completed' AND payment_mode = 'test' AND campaign_id > 0 THEN campaign_id END) AS campaigns_with_test
 				FROM %i",
 				$wpdb->prefix . 'suredonation_donations'
 			),
@@ -655,6 +892,26 @@ class Analytics {
 			: $defaults;
 
 		return self::$donation_aggregates;
+	}
+
+	/**
+	 * Count campaigns that exist, whatever their status, excluding trash and
+	 * auto-drafts.
+	 *
+	 * `total_campaigns` counts published campaigns only; template campaigns
+	 * now start as drafts, so the activation funnel needs every created one.
+	 *
+	 * @param object $campaign_counts Result of `wp_count_posts()` for campaigns.
+	 * @return int
+	 * @since 1.7.3
+	 */
+	private function get_campaigns_created_count( $campaign_counts ) {
+		$count = 0;
+		foreach ( [ 'publish', 'draft', 'pending', 'future', 'private' ] as $status ) {
+			$count += absint( $campaign_counts->$status ?? 0 );
+		}
+
+		return $count;
 	}
 
 	/**
@@ -697,9 +954,12 @@ class Analytics {
 			'campaign_stats'          => 'suredonation/campaign-stats',
 			'campaign_donations'      => 'suredonation/campaign-donations',
 			'campaign_donors'         => 'suredonation/campaign-donors',
+			'campaign_donor_comments' => 'suredonation/campaign-donor-comments',
 			'campaign_donate_button'  => 'suredonation/campaign-donate-button',
 			'campaign_social_sharing' => 'suredonation/campaign-social-sharing',
 			'donation_form'           => 'suredonation/donation-form',
+			// Registered by SureDonation Pro; counted here so every placement reports alike.
+			'donor_dashboard'         => 'suredonation/donor-dashboard',
 		];
 
 		// prepare() fills placeholders in SQL order: the SELECT-list %s LIKEs
@@ -731,7 +991,14 @@ class Analytics {
 	}
 
 	/**
-	 * How many published campaigns were created from each campaign template.
+	 * How many campaigns were created from each campaign template.
+	 *
+	 * Counts published campaigns, plus drafts that carry a template id: a
+	 * bundled-template campaign starts as a draft (its example content must not
+	 * go live unedited), and before that change every template campaign was
+	 * published, so counting only `publish` would silently shrink the series.
+	 * Drafts without template meta (scratch campaigns set back to draft) stay
+	 * excluded, as before.
 	 *
 	 * The running answer to "which template gets used, and how often" — a
 	 * snapshot rather than an event, because the stats payload is rebuilt on
@@ -744,7 +1011,7 @@ class Analytics {
 	 * dropped rather than passed through, so a stale or hand-edited meta value
 	 * can never widen the payload.
 	 *
-	 * @return array<string, int> Template id => number of published campaigns.
+	 * @return array<string, int> Template id => number of campaigns.
 	 * @since 1.5.0
 	 */
 	private function get_campaign_template_usage() {
@@ -769,13 +1036,17 @@ class Analytics {
 				'SELECT pm.meta_value AS template_id, COUNT(*) AS total
 				FROM %i AS p
 				LEFT JOIN %i AS pm ON pm.post_id = p.ID AND pm.meta_key = %s
-				WHERE p.post_type = %s AND p.post_status = %s
+				WHERE p.post_type = %s
+				AND ( p.post_status = %s OR ( p.post_status = %s AND pm.meta_value IS NOT NULL AND pm.meta_value NOT IN ( %s, %s ) ) )
 				GROUP BY pm.meta_value',
 				$wpdb->posts,
 				$wpdb->postmeta,
 				Campaign_Cpt::META_TEMPLATE_ID,
 				SUREDONATION_POST_TYPE,
-				'publish'
+				'publish',
+				'draft',
+				'',
+				Campaign_Templates::GENERAL
 			),
 			ARRAY_A
 		);
@@ -822,9 +1093,12 @@ class Analytics {
 			'campaign_stats'          => 'suredonation-campaign-stats',
 			'campaign_donations'      => 'suredonation-campaign-donations',
 			'campaign_donors'         => 'suredonation-campaign-donors',
+			'campaign_donor_comments' => 'suredonation-campaign-donor-comments',
 			'campaign_donate_button'  => 'suredonation-campaign-donate-button',
 			'campaign_social_sharing' => 'suredonation-campaign-social-sharing',
 			'donation_form'           => 'suredonation-donation-form',
+			// Registered by SureDonation Pro through suredonation_elementor_widgets.
+			'donor_dashboard'         => 'suredonation-donor-dashboard',
 		];
 
 		// prepare() fills placeholders in SQL order: the SELECT-list %s LIKEs
@@ -876,9 +1150,12 @@ class Analytics {
 			'campaign_stats'          => 'suredonation-campaign-stats',
 			'campaign_donations'      => 'suredonation-campaign-donations',
 			'campaign_donors'         => 'suredonation-campaign-donors',
+			'campaign_donor_comments' => 'suredonation-campaign-donor-comments',
 			'campaign_donate_button'  => 'suredonation-campaign-donate-button',
 			'campaign_social_sharing' => 'suredonation-campaign-social-sharing',
 			'donation_form'           => 'suredonation-donation-form',
+			// Registered by SureDonation Pro through suredonation_bricks_elements.
+			'donor_dashboard'         => 'suredonation-donor-dashboard',
 		];
 
 		// prepare() fills placeholders in SQL order: the SELECT-list %s LIKEs
@@ -977,11 +1254,18 @@ class Analytics {
 	 * Single grouped query; raw revenue never enters the payload — only
 	 * the donation count and a coarse revenue tier per day.
 	 *
+	 * Everything goes in `numeric_values`: the KPI store keeps one number
+	 * per key, and a `string_values` group lands there as a KPI literally
+	 * named "string_values" with value 0, losing the tier. The tier counts
+	 * live donations only, so test payments can't inflate it, and is in the
+	 * site's base currency.
+	 *
 	 * Date boundaries use GMT because `created_at` is written with
 	 * current_time( 'mysql', true ).
 	 *
-	 * @return array<string, array<string, array<string, mixed>>> KPI data keyed by Y-m-d date.
+	 * @return array<string, array<string, array<string, int>>> KPI data keyed by Y-m-d date.
 	 * @since 1.0.0
+	 * @since 1.7.5 The revenue tier is numeric and counts live donations only.
 	 */
 	private function get_kpi_tracking_data() {
 		global $wpdb;
@@ -992,7 +1276,10 @@ class Analytics {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Single grouped query on a custom table, runs only at analytics send time.
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT DATE(created_at) AS day, COUNT(*) AS donations, COALESCE(SUM(amount),0) AS revenue
+				// Deliberately not Donations::base_amount_sql(): this series has
+				// always been gross, with no refund subtracted, and the shared
+				// fragment nets them. Only the conversion is borrowed.
+				"SELECT DATE(created_at) AS day, COUNT(*) AS donations, COALESCE(SUM( CASE WHEN payment_mode = 'live' THEN amount / COALESCE( NULLIF( exchange_rate, 0 ), 1 ) ELSE 0 END ),0) AS live_revenue
 				FROM %i
 				WHERE payment_status = 'completed' AND created_at >= %s AND created_at < %s
 				GROUP BY day",
@@ -1011,10 +1298,8 @@ class Analytics {
 
 			$kpi_data[ $day ] = [
 				'numeric_values' => [
-					'donations' => 0,
-				],
-				'string_values'  => [
-					'donation_revenue_tier' => '0',
+					'donations'             => 0,
+					'donation_revenue_tier' => 0,
 				],
 			];
 		}
@@ -1028,10 +1313,8 @@ class Analytics {
 
 			$kpi_data[ $row['day'] ] = [
 				'numeric_values' => [
-					'donations' => absint( $row['donations'] ?? 0 ),
-				],
-				'string_values'  => [
-					'donation_revenue_tier' => $this->get_revenue_tier( (float) ( $row['revenue'] ?? 0 ) ),
+					'donations'             => absint( $row['donations'] ?? 0 ),
+					'donation_revenue_tier' => $this->get_revenue_tier( (float) ( $row['live_revenue'] ?? 0 ) ),
 				],
 			];
 		}
@@ -1042,27 +1325,32 @@ class Analytics {
 	/**
 	 * Map a raw daily revenue amount to a coarse reporting tier.
 	 *
+	 * Returns the tier's lower bound so it fits a numeric KPI: 0 = none,
+	 * 1 = under 100, 100 = 100–499, 500 = 500–999, 1000 = 1000–4999,
+	 * 5000 = 5000 and up.
+	 *
 	 * @param float $revenue Daily revenue.
-	 * @return string Revenue tier label.
+	 * @return int Tier lower bound.
 	 * @since 1.0.0
+	 * @since 1.7.5 Returns the tier's lower bound instead of a label.
 	 */
-	private function get_revenue_tier( float $revenue ): string {
+	private function get_revenue_tier( float $revenue ): int {
 		if ( $revenue <= 0 ) {
-			return '0';
+			return 0;
 		}
 		if ( $revenue < 100 ) {
-			return '1-100';
+			return 1;
 		}
 		if ( $revenue < 500 ) {
-			return '100-500';
+			return 100;
 		}
 		if ( $revenue < 1000 ) {
-			return '500-1000';
+			return 500;
 		}
 		if ( $revenue < 5000 ) {
-			return '1000-5000';
+			return 1000;
 		}
-		return '5000+';
+		return 5000;
 	}
 
 	/**
@@ -1111,6 +1399,26 @@ class Analytics {
 		// stripe_connected: detect connection state.
 		if ( Stripe_Helper::is_stripe_connected() ) {
 			$events->track( 'stripe_connected', $mode );
+		}
+
+		// stripe_card_capability_blocked: connected but Stripe will not let the
+		// account charge cards, so the card form is hidden and donations are
+		// being lost or diverted. Detected here rather than where the notices
+		// render: this is site state, not a page event, and the render path is
+		// a public request that should not be paying for analytics.
+		$blocked_accounts = 0;
+		foreach ( array_keys( Stripe_Helper::get_all_accounts() ) as $blocked_candidate ) {
+			if ( Stripe_Helper::is_card_capability_blocked( (string) $blocked_candidate, $mode ) ) {
+				++$blocked_accounts;
+			}
+		}
+
+		if ( $blocked_accounts > 0 ) {
+			$events->track(
+				'stripe_card_capability_blocked',
+				$mode,
+				[ 'blocked_accounts' => $blocked_accounts ]
+			);
 		}
 
 		// paypal_connected: detect connection state.
@@ -1183,6 +1491,51 @@ class Analytics {
 		}
 		if ( $webhook_configured ) {
 			$events->track( 'webhook_configured', $mode );
+		}
+
+		$this->detect_live_gateway_events( $events, $mode );
+	}
+
+	/**
+	 * Track the live-mode counterparts of the gateway state events.
+	 *
+	 * `stripe_connected`, `paypal_connected` and `webhook_configured` carry
+	 * the mode as their value, and dedup is by name, so the value freezes at
+	 * the first observation. Sites start in test mode, so they read "test"
+	 * forever after going live. These separately named events fire once the
+	 * live state exists; the original events are left as they are so the
+	 * reports built on them keep their history.
+	 *
+	 * PayPal keeps separate sandbox and live connections and webhooks, so its
+	 * live state is read directly whatever mode the site is in. Stripe's
+	 * connection covers both modes, and connecting creates a webhook for each
+	 * mode (Stripe_Settings::setup_stripe_webhooks()), so a stored live secret
+	 * says nothing about going live. Both Stripe events therefore also need
+	 * the site to be taking live payments.
+	 *
+	 * @param \BSF_Analytics_Events $events Events tracker.
+	 * @param string                $mode   Current payment mode.
+	 * @return void
+	 * @since 1.7.5
+	 */
+	private function detect_live_gateway_events( $events, $mode ) {
+		if ( 'live' === $mode && Stripe_Helper::is_stripe_connected() ) {
+			$events->track( 'stripe_connected_live' );
+
+			foreach ( array_keys( Stripe_Helper::get_all_accounts() ) as $live_account_id ) {
+				if ( '' !== Stripe_Helper::get_webhook_secret( 'live', (string) $live_account_id ) ) {
+					$events->track( 'stripe_webhook_configured_live' );
+					break;
+				}
+			}
+		}
+
+		if ( PayPal_Helper::is_paypal_connected( 'live' ) ) {
+			$events->track( 'paypal_connected_live' );
+
+			if ( '' !== PayPal_Helper::get_webhook_id( 'live' ) ) {
+				$events->track( 'paypal_webhook_configured_live' );
+			}
 		}
 	}
 }

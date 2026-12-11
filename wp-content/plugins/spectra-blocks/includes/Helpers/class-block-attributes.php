@@ -501,22 +501,8 @@ class BlockAttributes {
 			}
 		}
 
-		// 2026-05-18: pipe source-authored HTML attrs (role/aria/tabindex/
-		// data-*/title/lang/dir/etc.) through to the wrapper. Skip event
-		// handlers (on*) and the cascade-owning attrs (class/id/style)
-		// that have dedicated paths above. wp_kses_data on the rendered
-		// string strips javascript: URLs as the second line of defence.
-		if ( isset( $attributes['htmlAttributes'] ) && is_array( $attributes['htmlAttributes'] ) ) {
-			foreach ( $attributes['htmlAttributes'] as $name => $value ) {
-				$name = strtolower( (string) $name );
-				if ( '' === $name || str_starts_with( $name, 'on' ) || in_array( $name, array( 'class', 'id', 'style' ), true ) ) {
-					continue;
-				}
-				if ( is_scalar( $value ) ) {
-					$wrapper_attrs[ $name ] = (string) $value;
-				}
-			}
-		}
+		// htmlAttributes are applied by the HtmlAttributes extension via the
+		// render_block filter using WP_HTML_Tag_Processor. No handling needed here.
 
 		// Call get_block_wrapper_attributes() which will merge our attributes with WordPress block supports.
 		// Note: If WordPress's apply_block_supports() also adds an ID from anchor, it will be concatenated.
@@ -554,5 +540,43 @@ class BlockAttributes {
 		}
 
 		return $wrapper_attributes_string;
+	}
+
+	/**
+	 * Whether a List, or one item's icon, carries an icon setting of the owner's own: an
+	 * icon other than the default circle, its size at any device, its rotation or RTL flip.
+	 *
+	 * On a list ZIP AI's converter built (`spectra-no-list-icon`) the page's own marker shows
+	 * until then. The List's setting hands every item's marker to Spectra
+	 * (`spectra-list-styled`); an item's setting hands over that item's alone
+	 * (`spectra-list-icon-own`). See `converted/_list.scss`; `list/icon-setting.js` mirrors it.
+	 *
+	 * @since 1.0.16
+	 *
+	 * @param array<string, mixed> $attributes The List's or the item icon's attributes.
+	 * @return bool True when the attributes carry an icon setting.
+	 */
+	public static function has_icon_setting( array $attributes ): bool {
+		if ( ( ! empty( $attributes['icon'] ) && 'circle' !== $attributes['icon'] )
+			|| isset( $attributes['rotation'] )
+			|| ! empty( $attributes['flipForRTL'] ) ) {
+			return true;
+		}
+
+		$controls = $attributes['responsiveControls'] ?? array();
+		$style    = $attributes['style'] ?? array();
+		$layers   = is_array( $controls ) ? array_values( array_filter( $controls, 'is_array' ) ) : array();
+		$layers[] = $attributes;
+		if ( is_array( $style ) ) {
+			$layers[] = $style['@tablet'] ?? array();
+			$layers[] = $style['@mobile'] ?? array();
+		}
+		foreach ( $layers as $layer ) {
+			if ( is_array( $layer ) && isset( $layer['iconSize'] ) && '' !== $layer['iconSize'] ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

@@ -197,8 +197,27 @@ class Settings extends Base {
 	 */
 	public function update_admin_settings( $request ): void {
 		$data = $request->get_param( 'data' );
-		if ( empty( $data ) ) {
+		if ( ! is_array( $data ) || empty( $data ) ) {
 			SendJson::error( [ 'message' => __( 'No data found', 'surecookie' ) ] );
+			return;
+		}
+
+		// Answer honestly rather than drop the key and report success: the admin UI
+		// refetches on success, which is what wiped the editor the user typed in (#1470).
+		$denied = $this->denied_keys( $data );
+		if ( ! empty( $denied ) ) {
+			SendJson::error(
+				[
+					'message' => sprintf(
+						/* translators: %s: comma-separated setting keys */
+						__( 'Nothing was saved. These settings need the unfiltered_html capability: %s.', 'surecookie' ),
+						implode( ', ', $denied )
+					),
+					'denied'  => $denied,
+				],
+				403
+			);
+			return;
 		}
 
 		$previous_top_level = FunctionsSettings::get( 'top_level_menu_enabled' );
@@ -338,12 +357,35 @@ class Settings extends Base {
 				],
 				400
 			);
+			return;
 		}
 
 		$allowed_keys      = $this->get_transferable_settings_keys();
 		$allowed_key_map   = array_fill_keys( $allowed_keys, true );
 		$filtered_settings = array_intersect_key( $imported_settings, $allowed_key_map );
 		$skipped_keys      = array_values( array_diff( array_keys( $imported_settings ), $allowed_keys ) );
+
+		// Recognized keys whose value cannot be stored. Reported apart from `ignored`
+		// (unrecognized fields) because the outcome differs and the user needs to know
+		// which: a merge keeps the stored value, a replace has already defaulted it.
+		$invalid_keys      = [];
+		$filtered_settings = array_filter(
+			$filtered_settings,
+			static function ( $value, $key ) use ( &$invalid_keys ) {
+				if ( FunctionsSettings::accepts_value( (string) $key, $value ) ) {
+					return true;
+				}
+
+				$invalid_keys[] = (string) $key;
+				return false;
+			},
+			ARRAY_FILTER_USE_BOTH
+		);
+
+		// Refused on permission, not on content, so it belongs in neither `invalid`
+		// (unusable value) nor `ignored` (unrecognized field).
+		$denied_keys       = $this->denied_keys( $filtered_settings );
+		$filtered_settings = array_diff_key( $filtered_settings, array_flip( $denied_keys ) );
 
 		// Standalone options this install knows how to apply (sanitized at
 		// the boundary below); unknown option names are ignored.
@@ -353,6 +395,10 @@ class Settings extends Base {
 
 		$file_sections = isset( $payload['sections'] ) && is_array( $payload['sections'] ) ? $payload['sections'] : [];
 		$summary       = $this->summarize_import( $imported_settings, array_keys( $filtered_settings ), $file_sections );
+
+		// summarize_import() buckets everything unapplied as unrecognized; these were
+		// recognized, so they belong in their own bucket.
+		$summary['ignored'] = array_values( array_diff( $summary['ignored'], $invalid_keys, $denied_keys ) );
 
 		// Nothing this install can apply. If the file carries Pro sections, guide
 		// the user to upgrade instead of failing; otherwise the file is unusable.
@@ -365,6 +411,8 @@ class Settings extends Base {
 						'applied_sections' => [],
 						'skipped_pro'      => $summary['skipped_pro'],
 						'ignored'          => $summary['ignored'],
+						'invalid'          => $invalid_keys,
+						'denied'           => $denied_keys,
 						'upgrade_required' => true,
 						'replaced'         => $replace,
 					]
@@ -373,7 +421,14 @@ class Settings extends Base {
 
 			SendJson::error(
 				[
-					'message' => __( 'The uploaded file does not contain any importable SureCookie settings for this site.', 'surecookie' ),
+					'message' => empty( $denied_keys )
+						? __( 'The uploaded file does not contain any importable SureCookie settings for this site.', 'surecookie' )
+						: sprintf(
+							/* translators: %s: comma-separated setting keys */
+							__( 'Nothing was imported. These settings need the unfiltered_html capability: %s.', 'surecookie' ),
+							implode( ', ', $denied_keys )
+						),
+					'denied'  => $denied_keys,
 				],
 				400
 			);
@@ -410,6 +465,8 @@ class Settings extends Base {
 			'applied_sections' => $summary['applied_sections'],
 			'skipped_pro'      => $summary['skipped_pro'],
 			'ignored'          => $summary['ignored'],
+			'invalid'          => $invalid_keys,
+			'denied'           => $denied_keys,
 			'upgrade_required' => ! empty( $summary['skipped_pro'] ),
 			'skipped'          => $skipped_keys,
 			'replaced'         => $replace,
@@ -470,10 +527,9 @@ class Settings extends Base {
 	 * @return array<string, mixed>
 	 */
 	private function apply_settings_update( array $data, bool $replace = false ): array {
-		// Defense-in-depth: custom CSS is inlined to every frontend page, so treat it like WP Core treats Customizer Additional CSS - require unfiltered_html. On multisite, sub-admins without the cap keep the previously saved value; the sanitizer is the fallback line.
-		if ( array_key_exists( 'custom_css', $data ) && ! current_user_can( 'unfiltered_html' ) ) {
-			unset( $data['custom_css'] );
-		}
+		// Last line of enforcement. Callers ask denied_keys() first so they can report
+		// the refusal, but the write must never depend on them having done so.
+		$data = array_diff_key( $data, array_flip( $this->denied_keys( $data ) ) );
 
 		// Before processing plugin settings data compatibility.
 		do_action( 'surecookie_admin_settings_before_processing', $data );
@@ -497,6 +553,23 @@ class Settings extends Base {
 	}
 
 	/**
+	 * Keys in this patch the current user may not write. Custom CSS is inlined on
+	 * every frontend page, so it needs unfiltered_html the way Core guards
+	 * Customizer Additional CSS; on multisite that is Super Admins only.
+	 *
+	 * @since 1.9.0
+	 * @param array<string, mixed> $data Settings patch.
+	 * @return array<int, string>
+	 */
+	private function denied_keys( array $data ): array {
+		if ( array_key_exists( 'custom_css', $data ) && ! current_user_can( 'unfiltered_html' ) ) {
+			return [ 'custom_css' ];
+		}
+
+		return [];
+	}
+
+	/**
 	 * Sanitize a settings patch without merging it into the stored option.
 	 *
 	 * @param array<string, mixed> $data Settings patch.
@@ -506,7 +579,14 @@ class Settings extends Base {
 		$sanitized_settings = [];
 
 		foreach ( $data as $key => $value ) {
-			$sanitized_settings[ $key ] = FunctionsSettings::get_cleaned_value( (string) $key, $value );
+			$key = (string) $key;
+
+			// Wrong shape for an array key: drop it so the merge keeps the stored value instead of wiping it to [].
+			if ( ! FunctionsSettings::accepts_value( $key, $value ) ) {
+				continue;
+			}
+
+			$sanitized_settings[ $key ] = FunctionsSettings::get_cleaned_value( $key, $value );
 		}
 
 		return $sanitized_settings;
@@ -590,7 +670,8 @@ class Settings extends Base {
 		 *
 		 * @param array<string, mixed> $payload Export payload.
 		 */
-		return apply_filters( 'surecookie_settings_export_payload', $payload );
+		$filtered = apply_filters( 'surecookie_settings_export_payload', $payload );
+		return is_array( $filtered ) ? $filtered : $payload;
 	}
 
 	/**
@@ -998,7 +1079,9 @@ class Settings extends Base {
 			'auto_scan_pages',
 			'consent_renewed_at',
 			'cookie_policy_page_id',
+			'legal_notice_page_id',
 			'preview_enabled',
+			'privacy_policy_page_id',
 			'reconsent_menu_id',
 			'scan_pages',
 			'show_preview',

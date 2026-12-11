@@ -9,6 +9,7 @@
 namespace AiBuilder\Inc\Classes\Importer;
 
 use AiBuilder\Inc\Classes\Ai_Builder_Importer_Log;
+use AiBuilder\Inc\Traits\Helper;
 use AiBuilder\Inc\Traits\Instance;
 use Exception;
 use Throwable;
@@ -105,24 +106,48 @@ class Ai_Builder_Error_Handler {
 		);
 
 		if ( wp_doing_ajax() ) {
-			wp_send_json_error(
-				array(
-					'message' => __( 'There was an error on your website.', 'astra-sites' ),
-					'stack'   => array(
-						'error-message' => sprintf(
-							'%s: %s',
-							$error,
-							$e->getMessage()
-						),
-						'file'          => $e->getFile(),
-						'line'          => $e->getLine(),
-						'trace'         => $e->getTrace(),
-					),
-				)
+			Helper::discard_stray_output();
+			$data = array(
+				'message' => __( 'There was an error on your website.', 'astra-sites' ),
 			);
+
+			if ( self::can_see_stack() ) {
+				$data['stack'] = array(
+					'error-message' => sprintf(
+						'%s: %s',
+						$error,
+						$e->getMessage()
+					),
+					'file'          => $e->getFile(),
+					'line'          => $e->getLine(),
+					'trace'         => $e->getTrace(),
+				);
+			}
+
+			wp_send_json_error( $data );
 		}
 
 		throw $e;
+	}
+
+	/**
+	 * Whether the reply may carry the stack: WP_DEBUG on and a user who can manage options.
+	 *
+	 * @since 4.7.14
+	 *
+	 * @return bool
+	 */
+	private static function can_see_stack() {
+		// current_user_can() needs wp_get_current_user(), which loads after the active plugins.
+		if ( ! defined( 'WP_DEBUG' ) || ! WP_DEBUG || ! function_exists( 'wp_get_current_user' ) ) {
+			return false;
+		}
+
+		try {
+			return current_user_can( 'manage_options' );
+		} catch ( Throwable $error ) {
+			return false;
+		}
 	}
 
 	/**
@@ -159,15 +184,19 @@ class Ai_Builder_Error_Handler {
 		);
 
 		if ( wp_doing_ajax() ) {
-			wp_send_json_error(
-				array(
-					'message' => __( 'There was an error on your website.', 'astra-sites' ),
-					'stack'   => array(
-						'error-message' => $error,
-						'error'         => $e,
-					),
-				)
+			Helper::discard_stray_output();
+			$data = array(
+				'message' => __( 'There was an error on your website.', 'astra-sites' ),
 			);
+
+			if ( self::can_see_stack() ) {
+				$data['stack'] = array(
+					'error-message' => $error,
+					'error'         => $e,
+				);
+			}
+
+			wp_send_json_error( $data );
 		}
 	}
 }

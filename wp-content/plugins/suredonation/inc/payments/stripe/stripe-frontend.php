@@ -14,6 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 use SureDonation\Inc\Database\Tables\Donations;
 use SureDonation\Inc\Database\Tables\Donors;
+use SureDonation\Inc\Debug_Log;
 use SureDonation\Inc\Emails\Email_Handler;
 use SureDonation\Inc\Helper;
 use SureDonation\Inc\Payments\Payment_Helper;
@@ -84,8 +85,32 @@ class Stripe_Frontend {
 		check_ajax_referer( 'suredonation_donation_form', 'nonce' );
 
 		// Reject bot submissions caught by the honeypot before processing.
+		//
+		// 'blocked' because the trap firing is this site working. The browser
+		// reports a failed donation either way and cannot tell a caught bot from
+		// a gateway that is down, so without this every spam submission put "We
+		// noticed a donation failure" on the dashboard with a Contact Support
+		// link beside it.
 		if ( Helper::is_honeypot_spam() ) {
-			wp_send_json_error( [ 'message' => __( 'Your submission was flagged as spam. Please try again.', 'suredonation' ) ] );
+			wp_send_json_error(
+				[
+					'message' => __( 'Your submission was flagged as spam. Please try again.', 'suredonation' ),
+					'blocked' => true,
+				]
+			);
+		}
+
+		// A page cache can serve a form rendered in the other payment mode. Its
+		// gateway keys would not match anything created here, so stop before any
+		// of that work happens and tell the donor what to do.
+		$mode_check = Payment_Helper::verify_submitted_payment_mode();
+		if ( is_wp_error( $mode_check ) ) {
+			wp_send_json_error(
+				[
+					'message' => esc_html( $mode_check->get_error_message() ),
+					'code'    => $mode_check->get_error_code(),
+				]
+			);
 		}
 
 		// Enforce the required contact-consent here — before creating a Stripe customer,
@@ -102,20 +127,21 @@ class Stripe_Frontend {
 			);
 		}
 
-		$data         = $this->extract_donation_form_data();
-		$campaign_id  = $data['campaign_id'];
-		$amount       = $data['amount'];
-		$base_amount  = $data['base_amount'];
-		$cover_fees   = $data['cover_fees'];
-		$donor_email  = $data['donor_email'];
-		$donor_name   = $data['donor_name'];
-		$donor_phone  = $data['donor_phone'];
-		$is_anonymous = $data['is_anonymous'];
-		$fees_covered = $data['fees_covered'];
-		$currency     = $data['currency'];
-		$customer_id  = $data['customer_id'];
-		$campaign     = $data['campaign'];
-		$form_id      = $data['form_id'];
+		$data          = $this->extract_donation_form_data();
+		$campaign_id   = $data['campaign_id'];
+		$amount        = $data['amount'];
+		$base_amount   = $data['base_amount'];
+		$cover_fees    = $data['cover_fees'];
+		$donor_email   = $data['donor_email'];
+		$donor_name    = $data['donor_name'];
+		$donor_phone   = $data['donor_phone'];
+		$donor_comment = $data['donor_comment'];
+		$is_anonymous  = $data['is_anonymous'];
+		$fees_covered  = $data['fees_covered'];
+		$currency      = $data['currency'];
+		$customer_id   = $data['customer_id'];
+		$campaign      = $data['campaign'];
+		$form_id       = $data['form_id'];
 
 		// Account this form charges to — resolved in extract_donation_form_data so the
 		// customer (created there) and the payment intent use the same account.
@@ -149,6 +175,13 @@ class Stripe_Frontend {
 				'base_amount'     => $base_amount_cents,
 				'fees_covered'    => $fees_covered_cents,
 				'cover_fees'      => $cover_fees ? 'yes' : 'no',
+				// Which install created this intent. Stripe delivers every event on
+				// a connected account to every endpoint registered against it, so an
+				// account shared with another install or product sends each site the
+				// others' payments. The webhook ignores those by finding no matching
+				// row; this tells support, reading the Stripe dashboard, which site a
+				// payment came from.
+				'site_url'        => home_url(),
 			],
 		];
 
@@ -182,6 +215,10 @@ class Stripe_Frontend {
 			[
 				'campaign_id'       => $campaign_id,
 				'amount'            => $amount,
+				// Passed in rather than re-read from $_POST by the writer: this
+				// value has been through validate_payment_amount(), a second
+				// read of the request has not.
+				'currency'          => $currency,
 				'donor_email'       => $donor_email,
 				'donor_name'        => $donor_name,
 				'transaction_id'    => $payment_intent_id,
@@ -189,6 +226,7 @@ class Stripe_Frontend {
 				'fees_covered'      => $fees_covered,
 				'form_id'           => $form_id,
 				'donor_phone'       => $donor_phone,
+				'donor_comment'     => $donor_comment,
 				'is_anonymous'      => $is_anonymous,
 				'stripe_account_id' => $stripe_account_id,
 			]
@@ -198,22 +236,16 @@ class Stripe_Frontend {
 			wp_send_json_error( [ 'message' => esc_html( $donation_id->get_error_message() ) ] );
 		}
 
-		// Send donation processing email.
-		Email_Handler::send_donation_processing(
-			$donation_id,
-			$campaign_id,
-			[
-				'id'            => $donation_id,
-				'donor_name'    => $donor_name,
-				'donor_email'   => $donor_email,
-				'amount'        => $amount,
-				'fees_covered'  => $fees_covered,
-				'currency'      => $currency,
-				'donation_type' => 'one-time',
-				'gateway'       => 'stripe',
-			],
-			$form_id
-		);
+		// No email here. The intent exists but nothing has been paid: the donor
+		// still has to clear confirmPayment(), and a declined card or an
+		// abandoned 3-D Secure challenge ends the attempt here — after they were
+		// told the donation was processing. The confirmation is sent from
+		// complete_donation() once the capture succeeds, and from the webhook if
+		// that round trip is lost, so a donor who does pay is never left without
+		// one. Same reasoning as the PayPal order-create path.
+		//
+		// Unchanged in the offline and manual flows, where pending really does
+		// mean "received, awaiting payment" and the email is accurate.
 
 		// Return client secret to frontend.
 		wp_send_json_success(
@@ -280,11 +312,85 @@ class Stripe_Frontend {
 			wp_send_json_error( [ 'message' => esc_html( $capture_result->get_error_message() ) ] );
 		}
 
-		// Check if payment was captured successfully.
+		// Only a captured payment completes the donation (GIT-550). The
+		// middleware captures only from requires_capture and returns the
+		// captured intent, erroring for any other status, so a successful
+		// response still reading requires_capture means nothing was captured:
+		// the authorization lapses in about seven days. The row stays pending,
+		// so if someone captures that authorization out of band (the Stripe
+		// dashboard) within the window, payment_intent.succeeded still
+		// completes it. Any status but succeeded leaves the row pending; for
+		// processing, the payment_intent.succeeded webhook completes it later.
 		$payment_status = isset( $capture_result['status'] ) && is_string( $capture_result['status'] ) ? $capture_result['status'] : '';
 
-		if ( ! in_array( $payment_status, [ 'succeeded', 'requires_capture' ], true ) ) {
+		if ( 'succeeded' !== $payment_status ) {
+			Donations::add_log(
+				$donation_id,
+				'warning',
+				__( 'Stripe capture did not complete the payment; the donation was left pending', 'suredonation' ),
+				[
+					'payment_intent_id' => $payment_intent_id,
+					'payment_status'    => $payment_status,
+				]
+			);
+
+			if ( 'requires_capture' === $payment_status ) {
+				// A distinct code so the browser shows a failure rather than its
+				// "payment received, finalizing" message: nothing was captured,
+				// though the card authorization stays until it lapses.
+				wp_send_json_error(
+					[
+						'message' => __( 'Your payment could not be completed and no payment was taken. Any temporary hold on your card will be released by your bank. Please try again.', 'suredonation' ),
+						'code'    => 'capture_not_completed',
+					]
+				);
+			}
+
 			wp_send_json_error( [ 'message' => __( 'Payment capture failed', 'suredonation' ) ] );
+		}
+
+		// This endpoint only ever completes one-time donations (subscriptions are
+		// confirmed and verified via suredonation-pro's own AJAX handler). The
+		// client-side gateway is the sole enforcement point for setup_future_usage:
+		// it holds the value unset for one-time and escalates it exactly once,
+		// immediately before confirming a subscription (see stripe.js
+		// elevateSetupFutureUsage()). If that ever breaks, Stripe silently saves a
+		// one-time donor's card for reuse with no audit trail — this backstop makes
+		// sure it surfaces instead of going unnoticed.
+		if ( 'one-time' === ( $donation['donation_type'] ?? 'one-time' ) && ! empty( $capture_result['setup_future_usage'] ) ) {
+			Donations::update_status( $donation_id, 'suspicious' );
+			Donations::add_log(
+				$donation_id,
+				'security_warning',
+				__( 'One-time donation PaymentIntent unexpectedly saved the payment method for future use', 'suredonation' ),
+				[
+					'payment_intent_id'  => $payment_intent_id,
+					'setup_future_usage' => $capture_result['setup_future_usage'],
+				]
+			);
+			// The capture already succeeded, so the money moved and this row
+			// will not say completed. Recorded here for the same reason as
+			// PayPal's amount mismatch: the status this branch writes keeps
+			// the browser's own report from counting, so if nothing is said
+			// here nothing warns the owner at all.
+			$saved_card_campaign = isset( $donation['campaign_id'] ) ? absint( $donation['campaign_id'] ) : 0;
+
+			Debug_Log::append(
+				[
+					'type'           => 'finalize',
+					'gateway'        => 'stripe',
+					'mode'           => Payment_Helper::get_payment_mode(),
+					'source'         => 'stripe:complete_donation',
+					'message'        => 'A one-time donation saved the payment method for future use, so it was captured and marked suspicious rather than completed',
+					'donation_id'    => $donation_id,
+					'currency'       => Helper::get_string_value( $donation['currency'] ?? '' ),
+					'campaign_id'    => $saved_card_campaign,
+					'campaign_title' => $saved_card_campaign > 0 ? Helper::get_string_value( get_the_title( $saved_card_campaign ) ) : '',
+				],
+				'payment'
+			);
+
+			wp_send_json_error( [ 'message' => __( 'Payment verification failed', 'suredonation' ) ] );
 		}
 
 		// Update donation status to completed.
@@ -317,6 +423,28 @@ class Stripe_Frontend {
 					'payment_intent_id' => $payment_intent_id,
 				]
 			);
+
+			// Donor aggregates used to be bumped only by the webhook, so a
+			// donation completed here — the normal path — left the donor's
+			// stored total, count and largest gift stale, and the donors list
+			// and CSV export under-reported. record_donation_once() makes this
+			// safe to do from both paths.
+			$donor_id_value = $donation['donor_id'] ?? 0;
+			$donor_id       = is_numeric( $donor_id_value ) ? absint( $donor_id_value ) : 0;
+
+			if ( $donor_id > 0 ) {
+				// The creditable amount is in the donation's own currency, so the
+				// row's currency and stamped rate go with it and the conversion
+				// happens once, inside record_donation().
+				$currency_value = $donation['currency'] ?? '';
+				Donors::record_donation_once(
+					$donor_id,
+					Donations::get_charged_amount( $donation ),
+					$donation_id,
+					is_string( $currency_value ) ? $currency_value : '',
+					$donation['exchange_rate'] ?? null
+				);
+			}
 		}
 
 		// Send donation confirmation emails.
@@ -349,10 +477,17 @@ class Stripe_Frontend {
 	/**
 	 * Get or create Stripe customer based on email.
 	 *
-	 * This method checks for existing customers in the following order:
-	 * 1. WordPress user meta (for logged-in users)
-	 * 2. Donors table (for returning donors)
-	 * 3. Creates a new Stripe customer if not found
+	 * A stored customer is reused only for the owner of the email. Existing
+	 * customers are looked up in this order:
+	 * 1. WordPress user meta (per-account cache), for a request logged in as the
+	 *    account whose own email matches
+	 * 2. Donors table (per-account map, with the legacy default-account column),
+	 *    only when that donor row is also linked to the logged-in account
+	 * 3. Creates a new Stripe customer if neither has one
+	 *
+	 * Any other request (a guest, a logged-in account with a different email, or
+	 * one whose email matches but which the donor row is not linked to) never
+	 * reads, clears or writes the customer stored on the donor row.
 	 *
 	 * Note: Cached customer IDs are verified with Stripe to handle mode switches
 	 * (test/live) or deleted customers gracefully.
@@ -362,6 +497,7 @@ class Stripe_Frontend {
 	 * @param string $account_id Connected account to resolve/create the customer on; default account when empty.
 	 * @return string|\WP_Error Customer ID or error.
 	 * @since 0.0.1
+	 * @since 1.7.2 The donors-table customer is read, cleared and written only for the donor row's linked, logged-in owner.
 	 */
 	public static function get_or_create_stripe_customer( $email, $name, $account_id = '' ) {
 		// A Stripe customer is scoped to one connected account, so resolve/create
@@ -370,9 +506,28 @@ class Stripe_Frontend {
 			$account_id = Stripe_Helper::get_default_account_id();
 		}
 
-		$is_default           = ( '' !== $account_id && Stripe_Helper::get_default_account_id() === $account_id );
-		$user                 = get_user_by( 'email', $email );
-		$meta_key             = '_suredonation_stripe_customer_id_' . $account_id; // Per-account cache key.
+		$is_default = ( '' !== $account_id && Stripe_Helper::get_default_account_id() === $account_id );
+
+		// Only the email's owner may read, clear or write a stored customer;
+		// everyone else gets a new one (GIT-132, GIT-552). The usermeta cache is
+		// keyed by user, so a logged-in account whose email matches ($user) is
+		// enough for it. The donor row needs more, because an account's email
+		// can change without confirmation: the row must also be linked to this
+		// user ($owns_donor_row), a link only set by create_wp_user or a
+		// verified Account_Link -- see Donors::maybe_link_wp_user().
+		$user = null;
+		if ( is_user_logged_in() ) {
+			$current_user = wp_get_current_user();
+			if ( $current_user->user_email && 0 === strcasecmp( $current_user->user_email, $email ) ) {
+				$user = $current_user;
+			}
+		}
+
+		$donor          = $user ? Donors::get_by_email( $email ) : null;
+		$donor_user_id  = is_array( $donor ) && isset( $donor['user_id'] ) && is_numeric( $donor['user_id'] ) ? (int) $donor['user_id'] : 0;
+		$owns_donor_row = $user && $donor_user_id > 0 && $donor_user_id === (int) $user->ID;
+
+		$meta_key             = Donors::STRIPE_CUSTOMER_META_PREFIX . $account_id; // Per-account cache key.
 		$existing_customer_id = '';
 
 		// 1. Per-account cache in user meta (logged-in users).
@@ -384,24 +539,25 @@ class Stripe_Frontend {
 		}
 
 		// 2. Per-account map in the donors table (returning donors), with legacy fallback.
-		if ( empty( $existing_customer_id ) ) {
+		if ( $owns_donor_row && empty( $existing_customer_id ) ) {
 			$existing_customer_id = Donors::get_stripe_customer_id_for_account( $email, $account_id, $is_default );
 		}
 
-		// 3. Verify the existing customer still exists on THIS account.
-		if ( ! empty( $existing_customer_id ) ) {
+		// 3. Verify the existing customer still exists on THIS account. Only the
+		// owner can have reached a stored id, so $user is set inside this block.
+		// The id may have come from the usermeta cache alone, so the donor row
+		// is cleared only when it is linked to this user.
+		if ( $user && ! empty( $existing_customer_id ) ) {
 			if ( Stripe_Helper::verify_customer_exists( $existing_customer_id, $account_id ) ) {
-				if ( $user ) {
-					update_user_meta( $user->ID, $meta_key, $existing_customer_id );
-				}
+				update_user_meta( $user->ID, $meta_key, $existing_customer_id );
 				return $existing_customer_id;
 			}
 
 			// Not found on this account (deleted, mode switch, or belongs to another account).
-			if ( $user ) {
-				delete_user_meta( $user->ID, $meta_key );
+			delete_user_meta( $user->ID, $meta_key );
+			if ( $owns_donor_row ) {
+				Donors::clear_stripe_customer_id_for_account( $email, $account_id, $is_default );
 			}
-			Donors::clear_stripe_customer_id_for_account( $email, $account_id, $is_default );
 		}
 
 		// 4. Create a new Stripe customer on this account.
@@ -423,11 +579,15 @@ class Stripe_Frontend {
 			return new \WP_Error( 'customer_creation_failed', __( 'Failed to create customer', 'suredonation' ) );
 		}
 
-		// 5. Store the customer id for this account.
+		// 5. Store the customer id for this account -- for the owner only. Any
+		// other request's customer is recorded on its own donation row
+		// (customer_id) and never replaces the one stored on the donor row.
 		if ( $user ) {
 			update_user_meta( $user->ID, $meta_key, $customer_id );
 		}
-		Donors::set_stripe_customer_id_for_account( $email, $account_id, $customer_id, $is_default );
+		if ( $owns_donor_row ) {
+			Donors::set_stripe_customer_id_for_account( $email, $account_id, $customer_id, $is_default );
+		}
 
 		return $customer_id;
 	}
@@ -437,7 +597,7 @@ class Stripe_Frontend {
 	 *
 	 * Calls wp_send_json_error() and exits on validation failure.
 	 *
-	 * @return array{campaign_id: int, is_standalone: bool, amount: float, base_amount: float, cover_fees: bool, donor_email: string, donor_name: string, donor_phone: string, is_anonymous: bool, form_id: int, block_id: string, fees_covered: float, currency: string, customer_id: string, stripe_account_id: string, campaign: \WP_Post|null} Validated form data.
+	 * @return array{campaign_id: int, is_standalone: bool, amount: float, base_amount: float, cover_fees: bool, donor_email: string, donor_name: string, donor_phone: string, donor_comment: string, is_anonymous: bool, form_id: int, block_id: string, fees_covered: float, currency: string, customer_id: string, stripe_account_id: string, campaign: \WP_Post|null} Validated form data.
 	 * @since 1.0.0
 	 */
 	private function extract_donation_form_data() {
@@ -454,7 +614,10 @@ class Stripe_Frontend {
 		// Derive the donor phone from the validated mapped field, not a separate
 		// unvalidated $_POST['donor_phone'] (see Payment_Helper::get_mapped_donor_phone).
 		$donor_phone = Payment_Helper::get_mapped_donor_phone( $form_id );
-		$block_id    = isset( $_POST['block_id'] ) ? sanitize_text_field( wp_unslash( $_POST['block_id'] ) ) : '';
+		// Likewise for the optional public message, read from the form's Donor
+		// Comment field (see Payment_Helper::get_mapped_donor_comment).
+		$donor_comment = Payment_Helper::get_mapped_donor_comment( $form_id );
+		$block_id      = isset( $_POST['block_id'] ) ? sanitize_text_field( wp_unslash( $_POST['block_id'] ) ) : '';
 		// Display-only flag: the donor's real name/email/phone are still stored
 		// and only public surfaces mask them.
 		$is_anonymous = Payment_Helper::get_submitted_is_anonymous( $form_id );
@@ -478,11 +641,19 @@ class Stripe_Frontend {
 			wp_send_json_error( [ 'message' => __( 'Invalid campaign', 'suredonation' ) ] );
 		}
 
+		// The donor's to fix by filling the field in, like any other validation
+		// message, so it is not a fault even though it arrives without the
+		// fieldErrors map that marks the rest of them.
 		if ( empty( $donor_email ) ) {
-			wp_send_json_error( [ 'message' => __( 'Email address is required', 'suredonation' ) ] );
+			wp_send_json_error(
+				[
+					'message' => __( 'Email address is required', 'suredonation' ),
+					'blocked' => true,
+				]
+			);
 		}
 
-		$currency = Payment_Helper::get_currency();
+		$currency = Payment_Helper::get_submitted_currency();
 
 		// Fail closed: server-side validation is the source of truth, so a
 		// submission without the form/block context cannot be validated and must
@@ -492,13 +663,31 @@ class Stripe_Frontend {
 			wp_send_json_error( [ 'message' => __( 'Invalid form configuration.', 'suredonation' ) ] );
 		}
 
+		// A form configured for recurring must never be charged once. When pro's
+		// bundle has not evaluated -- a failed deploy, a 404'd asset, or pro
+		// bailing on the free version floor after SUREDONATION_PRO_VER is already
+		// defined -- the frontend falls through to this one-time path while the
+		// markup still presents the form as recurring. validate_payment_type() is
+		// symmetric and pro already calls it for the subscription direction; this
+		// closes the other side, server-side, whatever the client did.
+		$type_validation = Payment_Helper::validate_payment_type( 'one-time', $form_id, $block_id );
+		if ( ! $type_validation['valid'] ) {
+			wp_send_json_error( [ 'message' => esc_html( $type_validation['message'] ) ] );
+		}
+
 		$donation_amount   = $amount - $fees_covered;
-		$validation_result = Payment_Helper::validate_submission( Payment_Helper::get_submitted_fields(), $donation_amount, $currency, $form_id, $block_id, 'stripe' );
+		$validation_result = Payment_Helper::validate_submission( Payment_Helper::get_submitted_fields(), $donation_amount, $currency, $form_id, $block_id, 'stripe', 'one-time' );
 		if ( ! $validation_result['valid'] ) {
 			wp_send_json_error(
 				[
 					'message'     => esc_html( $validation_result['message'] ),
 					'fieldErrors' => $validation_result['field_errors'],
+					// A closed campaign's refusal is expected; see the campaign
+					// check below. An amount under the minimum arrives without a
+					// fieldErrors entry, so donor_side is what keeps it off the
+					// failure dashboard. A configuration failure leaves both
+					// false and is counted.
+					'blocked'     => ! empty( $validation_result['blocked'] ) || ! empty( $validation_result['donor_side'] ),
 				]
 			);
 		}
@@ -523,13 +712,27 @@ class Stripe_Frontend {
 				wp_send_json_error( [ 'message' => __( 'Invalid campaign', 'suredonation' ) ] );
 			}
 
+			// A closed campaign refusing a donation is the setting doing its job,
+			// not a failure. A cached page keeps its donate button working after a
+			// campaign is paused or unpublished, so these fire on perfectly
+			// healthy sites every time one ends.
 			if ( 'publish' !== $campaign->post_status ) {
-				wp_send_json_error( [ 'message' => __( 'This campaign is not available for donations.', 'suredonation' ) ] );
+				wp_send_json_error(
+					[
+						'message' => __( 'This campaign is not available for donations.', 'suredonation' ),
+						'blocked' => true,
+					]
+				);
 			}
 
 			$campaign_status = Helper::get_campaign_meta_value( $campaign_id, 'campaign_status', 'active' );
 			if ( 'paused' === $campaign_status || 'completed' === $campaign_status ) {
-				wp_send_json_error( [ 'message' => __( 'This campaign is not currently accepting donations.', 'suredonation' ) ] );
+				wp_send_json_error(
+					[
+						'message' => __( 'This campaign is not currently accepting donations.', 'suredonation' ),
+						'blocked' => true,
+					]
+				);
 			}
 		}
 
@@ -553,7 +756,7 @@ class Stripe_Frontend {
 
 			if ( $cover_fees ) {
 				// Recalculate fee and total server-side from base_amount — do not trust client-supplied amount.
-				$expected_fees = Payment_Helper::calculate_fee( $base_amount, $fee_config['fee_percentage'], $fee_config['fee_fixed'] );
+				$expected_fees = Payment_Helper::calculate_fee( $base_amount, $fee_config['fee_percentage'], $fee_config['fee_fixed'], $currency );
 				$fees_covered  = $expected_fees;
 				$amount        = $base_amount + $fees_covered;
 			}
@@ -568,6 +771,7 @@ class Stripe_Frontend {
 			'donor_email',
 			'donor_name',
 			'donor_phone',
+			'donor_comment',
 			'is_anonymous',
 			'form_id',
 			'block_id',
@@ -590,13 +794,16 @@ class Stripe_Frontend {
 	 * that neither complete_donation() nor the webhook can ever match, leaving a
 	 * charged donor with a permanently pending record.
 	 *
-	 * @param array{campaign_id: int, amount: float, donor_email: string, donor_name: string, transaction_id: string, customer_id: string, fees_covered?: float, form_id?: int, donor_phone?: string, is_anonymous?: bool, stripe_account_id?: string} $args Donation arguments.
+	 * @param array{campaign_id: int, amount: float, donor_email: string, donor_name: string, transaction_id: string, customer_id: string, fees_covered?: float, form_id?: int, donor_phone?: string, donor_comment?: string, is_anonymous?: bool, stripe_account_id?: string} $args Donation arguments.
 	 * @return int|\WP_Error Donation ID or error.
 	 * @since 0.0.1
 	 */
 	private function create_pending_donation( array $args ) {
 		$campaign_id       = absint( $args['campaign_id'] );
 		$amount            = (float) $args['amount'];
+		$currency          = isset( $args['currency'] ) && is_string( $args['currency'] )
+			? $args['currency']
+			: Payment_Helper::get_submitted_currency();
 		$donor_email       = $args['donor_email'];
 		$donor_name        = $args['donor_name'];
 		$transaction_id    = $args['transaction_id'];
@@ -604,6 +811,7 @@ class Stripe_Frontend {
 		$fees_covered      = (float) ( $args['fees_covered'] ?? 0.0 );
 		$form_id           = absint( $args['form_id'] ?? 0 );
 		$donor_phone       = $args['donor_phone'] ?? '';
+		$donor_comment     = $args['donor_comment'] ?? '';
 		$is_anonymous      = ! empty( $args['is_anonymous'] );
 		$stripe_account_id = $args['stripe_account_id'] ?? '';
 
@@ -618,34 +826,37 @@ class Stripe_Frontend {
 		// Get or create donor.
 		$donor_id = Donors::get_or_create( $donor_email, $donor_name, $donor_phone );
 
-		// The Stripe customer ID is already persisted against the correct
-		// account by get_or_create_stripe_customer() during data extraction.
-		// Writing the legacy default-account column here would clobber it with a
-		// non-default account's customer, so it is intentionally not done.
+		// get_or_create_stripe_customer() has already stored the Stripe customer
+		// ID against the correct account wherever it is allowed to (the donor
+		// row only for its linked owner). Writing the legacy default-account
+		// column here would bypass that and could clobber it with a non-default
+		// account's customer, so it is intentionally not done.
 
 		// Create donation in database table.
 		$donation_id = Donations::add(
 			[
-				'campaign_id'       => $campaign_id,
-				'donor_id'          => $donor_id ? $donor_id : 0,
-				'amount'            => $amount,
-				'fees_covered'      => $fees_covered,
-				'currency'          => Payment_Helper::get_currency(),
-				'gateway'           => 'stripe',
-				'payment_status'    => 'pending',
-				'payment_mode'      => Payment_Helper::get_payment_mode(),
-				'donor_name'        => $donor_name,
-				'donor_email'       => $donor_email,
-				'donor_phone'       => $donor_phone,
-				'is_anonymous'      => $is_anonymous ? 1 : 0,
-				'donation_type'     => 'one-time',
-				'transaction_id'    => $transaction_id,
-				'customer_id'       => $customer_id,
-				'stripe_account_id' => $stripe_account_id,
-				'form_id'           => $form_id,
-				'ip_address'        => Helper::get_client_ip(),
-				'user_agent'        => isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '',
-				'referer_url'       => isset( $_SERVER['HTTP_REFERER'] ) ? esc_url_raw( wp_unslash( $_SERVER['HTTP_REFERER'] ) ) : '',
+				'campaign_id'          => $campaign_id,
+				'donor_id'             => $donor_id ? $donor_id : 0,
+				'amount'               => $amount,
+				'fees_covered'         => $fees_covered,
+				'currency'             => $currency,
+				'gateway'              => 'stripe',
+				'payment_status'       => 'pending',
+				'payment_mode'         => Payment_Helper::get_payment_mode(),
+				'donor_name'           => $donor_name,
+				'donor_email'          => $donor_email,
+				'donor_phone'          => $donor_phone,
+				'is_anonymous'         => $is_anonymous ? 1 : 0,
+				'donation_type'        => 'one-time',
+				'donor_comment'        => $donor_comment,
+				'donor_comment_status' => Donations::initial_comment_status( $donor_comment ),
+				'transaction_id'       => $transaction_id,
+				'customer_id'          => $customer_id,
+				'stripe_account_id'    => $stripe_account_id,
+				'form_id'              => $form_id,
+				'ip_address'           => Helper::get_client_ip(),
+				'user_agent'           => isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '',
+				'referer_url'          => isset( $_SERVER['HTTP_REFERER'] ) ? esc_url_raw( wp_unslash( $_SERVER['HTTP_REFERER'] ) ) : '',
 			]
 		);
 

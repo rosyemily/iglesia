@@ -57,7 +57,7 @@ class Donation_Form {
 		$form_id = absint( $atts['id'] );
 
 		if ( ! $form_id ) {
-			if ( current_user_can( 'edit_posts' ) ) {
+			if ( Helper::current_user_can_edit_forms() ) {
 				return '<p class="suredonation-error">' . esc_html__( 'Please specify a form ID: [suredonation_form id="123"]', 'suredonation' ) . '</p>';
 			}
 			return '';
@@ -67,13 +67,26 @@ class Donation_Form {
 		$form = get_post( $form_id );
 
 		if ( ! $form || Donation_Form_CPT::POST_TYPE !== $form->post_type ) {
-			if ( current_user_can( 'edit_posts' ) ) {
+			if ( Helper::current_user_can_edit_forms() ) {
 				return '<p class="suredonation-error">' . esc_html__( 'Invalid donation form ID.', 'suredonation' ) . '</p>';
 			}
 			return '';
 		}
 
-		if ( 'publish' !== $form->post_status && ! current_user_can( 'edit_posts' ) ) {
+		if ( 'publish' !== $form->post_status && ! current_user_can( 'edit_post', $form_id ) ) {
+			return '';
+		}
+
+		// Mirror the donation-form block: never render a form whose campaign is
+		// not published. A bundled-template campaign starts as a draft with an
+		// already published form, so this is the common case, not an edge.
+		$campaign_id = Donation_Form_CPT::get_form_campaign_id( $form_id );
+		$campaign    = $campaign_id ? get_post( $campaign_id ) : null;
+		if ( $campaign instanceof \WP_Post && SUREDONATION_POST_TYPE === $campaign->post_type && 'publish' !== $campaign->post_status ) {
+			// Tell whoever can fix it why the form is missing; visitors see nothing.
+			if ( current_user_can( 'edit_post', $campaign_id ) ) {
+				return '<p class="suredonation-error">' . esc_html__( 'This campaign is not published, so its donation form is hidden. Publish the campaign to show it.', 'suredonation' ) . '</p>';
+			}
 			return '';
 		}
 
@@ -137,7 +150,8 @@ class Donation_Form {
 		// Enqueue Stripe.js if Stripe is configured.
 		$this->maybe_enqueue_stripe();
 
-		// Allow payment gateway extensions to enqueue their scripts (e.g., PayPal SDK).
+		// Allow payment gateway extensions to enqueue their scripts and localize
+		// their frontend configuration (see the action's docblock in block.php).
 		do_action( 'suredonation_enqueue_form_frontend_scripts', $form_id, $form->post_content );
 	}
 

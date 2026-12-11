@@ -57,8 +57,16 @@ class Dataset_Validator {
 	private const MAX_COOKIES_PER_SERVICE = 50;
 
 	/**
+	 * Maximum number of transfer countries accepted per service.
+	 *
+	 * @since 1.7.0
+	 */
+	private const MAX_TRANSFER_COUNTRIES = 10;
+
+	/**
 	 * Validate a unified services dataset (service slug => {label, category,
-	 * gcm_compatible?, patterns:{scripts,iframes}, cookies:[...]}).
+	 * gcm_compatible?, cookieless?, patterns keyed by Pattern_Kinds bucket,
+	 * cookies:[...]}).
 	 *
 	 * Coercive (drop-bad-keep-good): the `_meta` key is dropped, non-slug keys are
 	 * skipped, the service-level `category` is coerced to a valid consent key
@@ -92,8 +100,13 @@ class Dataset_Validator {
 				continue;
 			}
 
-			$scripts = self::clean_pattern_list( $service['patterns']['scripts'] ?? [] );
-			$iframes = self::clean_pattern_list( $service['patterns']['iframes'] ?? [] );
+			$patterns    = [];
+			$has_pattern = false;
+
+			foreach ( Pattern_Kinds::buckets() as $bucket ) {
+				$patterns[ $bucket ] = self::clean_pattern_list( $service['patterns'][ $bucket ] ?? [] );
+				$has_pattern         = $has_pattern || $patterns[ $bucket ] !== [];
+			}
 
 			$clean_cookies = [];
 			$cookie_count  = 0;
@@ -110,7 +123,7 @@ class Dataset_Validator {
 			}
 
 			// A service with neither patterns nor cookies contributes nothing.
-			if ( $scripts === [] && $iframes === [] && empty( $clean_cookies ) ) {
+			if ( ! $has_pattern && empty( $clean_cookies ) ) {
 				continue;
 			}
 
@@ -128,12 +141,24 @@ class Dataset_Validator {
 				// treats a service as free rather than surprise-locking it.
 				'pro'            => ! empty( $service['pro'] ),
 				'gcm_compatible' => ! empty( $service['gcm_compatible'] ),
-				'patterns'       => [
-					'scripts' => $scripts,
-					'iframes' => $iframes,
-				],
+				'patterns'       => $patterns,
 				'cookies'        => $clean_cookies,
 			];
+
+			// Presence-sensitive, unlike every other key here: an absent `cookieless`
+			// means "not asserted", so the merge can keep the bundled claim.
+			if ( array_key_exists( 'cookieless', $service ) ) {
+				$entry['cookieless'] = ! empty( $service['cookieless'] );
+			}
+
+			// Presence-sensitive for the same reason, and for a sharper one: an
+			// always-written key would make every remote row that has never heard
+			// of it assert "no transfer", publishing a false compliance statement
+			// on the banner. Codes only - the EEA test and the visitor-facing
+			// wording stay ours, so a catalog edit cannot author either.
+			if ( array_key_exists( 'transfer_countries', $service ) ) {
+				$entry['transfer_countries'] = self::clean_country_list( $service['transfer_countries'] );
+			}
 
 			$out[ $slug ] = $entry;
 			++$service_count;
@@ -248,7 +273,7 @@ class Dataset_Validator {
 	 * Silent truncation looks exactly like a service that was never in the
 	 * catalog: it stops being blocked and nothing anywhere says why.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @param int $received How many services the payload carried.
 	 * @return void
 	 */
@@ -264,6 +289,33 @@ class Dataset_Validator {
 		$logger = Logger::get_instance();
 		$logger->log( $message, 'warning' );
 		$logger->save_log( $message );
+	}
+
+	/**
+	 * Reduce a raw transfer-country list to unique ISO 3166-1 alpha-2 codes.
+	 *
+	 * @param mixed $list Raw country list.
+	 * @since 1.7.0
+	 * @return array<int, string>
+	 */
+	private static function clean_country_list( $list ): array {
+		if ( ! is_array( $list ) ) {
+			return [];
+		}
+
+		$out = [];
+		foreach ( $list as $item ) {
+			$code = is_string( $item ) ? strtoupper( trim( $item ) ) : '';
+			// The table has no UK row (ISO reserves it for GB), so dropping it would hide a UK transfer.
+			$code = $code === 'UK' ? 'GB' : $code;
+			if ( preg_match( '/^[A-Z]{2}$/', $code ) === 1 ) {
+				$out[ $code ] = true;
+			}
+		}
+
+		// Shape check only. A code with no entry in the shipped country table is
+		// dropped at render, so an unknown one can never print as a bare code.
+		return array_slice( array_keys( $out ), 0, self::MAX_TRANSFER_COUNTRIES );
 	}
 
 	/**
@@ -292,5 +344,4 @@ class Dataset_Validator {
 
 		return $out;
 	}
-
 }

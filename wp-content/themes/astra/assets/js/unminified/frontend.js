@@ -633,13 +633,16 @@ astScrollToTopHandler = function ( masthead, astScrollTop ) {
 		 * header should be visible, eliminating any sub-pixel or scrollbar-width
 		 * mismatch between window.innerWidth and the actual CSS viewport width.
 		 *
-		 * The 0.99 offset mirrors the max-width: (break_point + 0.99)px rule used
+		 * The 0.98 offset mirrors the max-width: (break_point + 0.98)px rule used
 		 * in the PHP dynamic CSS, so the transition point is identical in both.
+		 * The offset must stay below 0.99: Chrome rounds a 921.99px threshold up
+		 * to 922px, so (max-width: 921.99px) matches a 922px viewport where
+		 * desktop styles apply, showing the mobile header with desktop styles.
 		 *
 		 * The 0 === ww guard handles a Chrome edge case where innerWidth returns 0
 		 * when opening a URL via "Open in New Tab" — force desktop mode in that case.
 		 */
-		var isMobile = window.matchMedia( '(max-width: ' + ( parseFloat( break_point ) + 0.99 ) + 'px)' ).matches;
+		var isMobile = window.matchMedia( '(max-width: ' + ( parseFloat( break_point ) + 0.98 ) + 'px)' ).matches;
 
 		if ( ! isMobile || 0 === ww ) {
 			//remove menu toggled class.
@@ -997,7 +1000,7 @@ astScrollToTopHandler = function ( masthead, astScrollTop ) {
 
 	// Tab navigation for accessibility.
 	function tabNavigation() {
-		const dropdownToggleLinks = document.querySelectorAll('nav.site-navigation .menu-item-has-children > a .ast-header-navigation-arrow');
+		const dropdownToggleLinks = document.querySelectorAll('nav.site-navigation .menu-item-has-children > .menu-link .ast-header-navigation-arrow');
 		const siteNavigationSubMenu = document.querySelectorAll('nav.site-navigation .sub-menu');
 		const menuLi = document.querySelectorAll('nav.site-navigation .menu-item-has-children');
 		const megaMenuFullWidth = document.querySelectorAll('.astra-full-megamenu-wrapper');
@@ -1033,25 +1036,9 @@ astScrollToTopHandler = function ( masthead, astScrollTop ) {
 					}
 				});
 
-				/**
-				 * Click cannot reliably report the input type - Firefox omits
-				 * pointerType - so record it per arrow here.
-				 */
-				element.addEventListener('pointerdown', function (e) {
-					e.currentTarget.dataset.astPointerType = e.pointerType || 'mouse';
-				}, false);
-
-				/**
-				 * The arrow sits inside the parent <a>, so on touch the tap followed
-				 * the link and the submenu never opened. Touch reports no hover.
-				 */
+				// The arrow sits inside the parent <a>; touch and screen reader clicks looked like mouse clicks and followed the link.
 				element.addEventListener('click', function (e) {
 					const arrow = e.currentTarget;
-
-					// Mouse and pen report hover, which already opens the submenu.
-					if ('touch' !== arrow.dataset.astPointerType) {
-						return;
-					}
 
 					// Below the breakpoint the mobile menu has its own toggle.
 					if (!body.classList.contains('ast-desktop')) {
@@ -1061,7 +1048,8 @@ astScrollToTopHandler = function ( masthead, astScrollTop ) {
 					const closestLi = arrow.closest('li');
 					const subMenu = closestLi && closestLi.querySelector('.sub-menu');
 
-					if (!subMenu) {
+					// Click-trigger mega menus are opened by Astra Pro from the link click.
+					if (!subMenu || 'click' === closestLi.dataset.megamenuTrigger) {
 						return;
 					}
 
@@ -1073,12 +1061,33 @@ astScrollToTopHandler = function ( masthead, astScrollTop ) {
 					// Read before closing, which resets aria-expanded on every arrow.
 					const wasOpen = 'true' === arrow.getAttribute('aria-expanded');
 
-					// Mouse and keyboard only ever leave one submenu open, so collapse
-					// the others here too.
-					closeNavigationMenu(siteNavigationSubMenu, dropdownToggleLinks, menuLi, megaMenuFullWidth);
+					// A nested arrow may only collapse its own level. Closing the whole
+					// menu strips toggled-on from the ancestor submenu that is displaying
+					// it, which takes the open dropdown offscreen with it.
+					const parentSubMenu = closestLi.parentNode.closest('.sub-menu');
+
+					if (parentSubMenu) {
+						closeNavigationMenu(
+							parentSubMenu.querySelectorAll('.sub-menu'),
+							parentSubMenu.querySelectorAll('.ast-header-navigation-arrow'),
+							parentSubMenu.querySelectorAll('.menu-item-has-children'),
+							parentSubMenu.querySelectorAll('.astra-full-megamenu-wrapper')
+						);
+					} else {
+						// Mouse and keyboard only ever leave one submenu open, so collapse
+						// the others here too.
+						closeNavigationMenu(siteNavigationSubMenu, dropdownToggleLinks, menuLi, megaMenuFullWidth);
+					}
 
 					if (!wasOpen) {
-						subMenu.classList.add('toggled-on');
+						if (subMenu.classList.contains('astra-megamenu')) {
+							subMenu.classList.add('astra-megamenu-focus');
+							closestLi.querySelector('.astra-full-megamenu-wrapper')?.classList.add('astra-megamenu-wrapper-focus');
+							// Hover removes this on mouseenter; without it the mega menu stays display none.
+							closestLi.querySelectorAll('.ast-hidden').forEach(el => el.classList.remove('ast-hidden'));
+						} else {
+							subMenu.classList.add('toggled-on');
+						}
 						closestLi.classList.add('ast-menu-hover');
 						arrow.setAttribute('aria-expanded', 'true');
 					}
@@ -1098,7 +1107,7 @@ astScrollToTopHandler = function ( masthead, astScrollTop ) {
 			}
 		}
 
-		const allParentMenu = document.querySelectorAll('nav.site-navigation .ast-nav-menu > .menu-item-has-children > a .ast-header-navigation-arrow');
+		const allParentMenu = document.querySelectorAll('nav.site-navigation .ast-nav-menu > .menu-item-has-children > .menu-link .ast-header-navigation-arrow');
 
 		if (allParentMenu) {
 			allParentMenu.forEach(element => {
@@ -1112,7 +1121,7 @@ astScrollToTopHandler = function ( masthead, astScrollTop ) {
 
 		const desktopMenu = document.querySelectorAll( '#ast-desktop-header .ast-builder-layout-element.ast-builder-menu' );
 		desktopMenu.forEach( menu => {
-			const desktopMenuItems = menu.querySelectorAll( '.main-header-menu .menu-item > a' );
+			const desktopMenuItems = menu.querySelectorAll( '.main-header-menu .menu-item > .menu-link' );
 			desktopMenuItems.forEach( ( item ) => {
 				item.addEventListener( 'focusout', function( e ) {
 					const nextFocus         = e.relatedTarget;
@@ -1372,6 +1381,11 @@ astScrollToTopHandler = function ( masthead, astScrollTop ) {
 						const scrollOffsetTop = elementOffsetTop - offset;
 						if( scrollOffsetTop ) {
 							astraSmoothScroll( e, scrollOffsetTop );
+
+							// Reflect the anchor in the URL so the section link stays shareable, matching native browser behavior.
+							if ( ! hash && href !== window.location.hash ) {
+								window.history.pushState( null, '', href );
+							}
 						}
 					}
 				}
@@ -1492,70 +1506,73 @@ astScrollToTopHandler = function ( masthead, astScrollTop ) {
 
 // Accessibility improvement for menu items.
 document.addEventListener('DOMContentLoaded', function () {
-    const submenuToggles = document.querySelectorAll('.menu-link .dropdown-menu-toggle');
+	/**
+	 * Keep each submenu toggle's `aria-expanded` in step with its submenu.
+	 *
+	 * Submenus open and close through classes set from several places, so follow the classes instead of each event:
+	 * - `toggled-on` / `astra-megamenu-focus` on the submenu: desktop keyboard, outside click and touch.
+	 * - `megamenu-active` on the item: Astra Pro mega menus set to open on click.
+	 * - `ast-submenu-expanded` on the item: the mobile menu, in both icon and link toggle modes.
+	 * Every class change recomputes the state from all of them, so no path can overwrite another with a stale value.
+	 * Hover opens submenus with CSS alone, so it is not reflected here.
+	 *
+	 * Synced on each item: the parent link (only when it carries `aria-expanded`, a disabled mega menu link is a span
+	 * and must not), the arrow inside it, and the mobile toggle button beside it.
+	 * Mega menus below the full width wrapper are still the first `.sub-menu` inside the item.
+	 */
+	const initSubmenuAriaSync = () => {
+		document.querySelectorAll('.menu-item-has-children > .menu-link').forEach(menuItemLink => {
+			const menuItem = menuItemLink.parentElement;
+			const submenu = menuItem.querySelector('.sub-menu');
 
-	const menuItemsWithSubmenu = document.querySelectorAll('.menu-item-has-children > a');
+			// Menus replaced by a Customizer partial refresh come back without this flag.
+			if (!submenu || menuItemLink.dataset.astAriaSync) {
+				return;
+			}
 
-	// Ensuring the submenu toggle action is handled with appropriate CSS, with cross browser compatibility for Enter key press.
-    menuItemsWithSubmenu.forEach(item => {
-        item.addEventListener('keydown', function(event) {
-            if (event.key === 'Enter') {
-                const submenu = item.nextElementSibling;
-                if (submenu && submenu.classList.contains('sub-menu')) {
-                    submenu.classList.toggle('ast-visible');
-                    const ariaExpanded = item.getAttribute('aria-expanded') === 'false' ? 'true' : 'false';
-                    item.setAttribute('aria-expanded', ariaExpanded);
-                }
-            }
-        });
-    });
+			menuItemLink.dataset.astAriaSync = 'true';
 
-    // Add event listeners for focus, blur, and keydown events.
-    submenuToggles.forEach(toggle => {
-        toggle.addEventListener('focus', () => updateAriaExpanded(toggle));
-        toggle.addEventListener('blur', () => updateAriaExpanded(toggle));
-        toggle.addEventListener('keydown', event => {
-            if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                toggleAriaExpanded(toggle);
-            }
-        });
-    });
+			const syncLink = menuItemLink.hasAttribute('aria-expanded');
+			const arrow = menuItemLink.querySelector('.ast-header-navigation-arrow');
+			const mobileToggle = menuItem.querySelector(':scope > .ast-menu-toggle');
 
-    // Add event listener for Escape key press to close all submenus.
-    document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') {
-            closeAllSubmenus();
-        }
-    });
+			const syncAriaExpanded = () => {
+				const isSubmenuOpen = submenu.classList.contains('toggled-on') ||
+					submenu.classList.contains('astra-megamenu-focus') ||
+					menuItem.classList.contains('megamenu-active') ||
+					menuItem.classList.contains('ast-submenu-expanded');
+				const ariaExpanded = isSubmenuOpen ? 'true' : 'false';
 
-    /**
-     * Updates the `aria-expanded` attribute based on submenu visibility.
-     * @param {HTMLElement} toggle - The toggle element.
-     */
-    function updateAriaExpanded(toggle) {
-        const menuItemLink = toggle.closest('.menu-link');
-        const submenu = menuItemLink.nextElementSibling;
-        const isSubmenuVisible = submenu.classList.contains('toggled-on');
-        menuItemLink.setAttribute('aria-expanded', isSubmenuVisible ? 'true' : 'false');
-    }
+				if (syncLink) {
+					menuItemLink.setAttribute('aria-expanded', ariaExpanded);
+				}
 
-    /**
-     * Toggles the `aria-expanded` attribute for a given toggle element.
-     * @param {HTMLElement} toggle - The toggle element.
-     */
-    function toggleAriaExpanded(toggle) {
-        const menuItemLink = toggle.closest('.menu-link');
-        const currentState = menuItemLink.getAttribute('aria-expanded');
-        menuItemLink.setAttribute('aria-expanded', currentState === 'true' ? 'false' : 'true');
-    }
+				if (arrow) {
+					arrow.setAttribute('aria-expanded', ariaExpanded);
+				}
 
-    /**
-     * Closes all submenus by updating the `aria-expanded` attribute.
-     */
-    function closeAllSubmenus() {
-        submenuToggles.forEach(toggle => updateAriaExpanded(toggle));
-    }
+				if (mobileToggle) {
+					mobileToggle.setAttribute('aria-expanded', ariaExpanded);
+				}
+			};
+
+			const observer = new MutationObserver(syncAriaExpanded);
+			observer.observe(submenu, { attributes: true, attributeFilter: ['class'] });
+			observer.observe(menuItem, { attributes: true, attributeFilter: ['class'] });
+
+			// The arrow acts as a button, so Space must not scroll the page and Enter must not follow the parent link.
+			if (arrow) {
+				arrow.addEventListener('keydown', event => {
+					if (event.key === 'Enter' || event.key === ' ') {
+						event.preventDefault();
+					}
+				});
+			}
+		});
+	};
+
+	initSubmenuAriaSync();
+	document.addEventListener('astPartialContentRendered', initSubmenuAriaSync);
 
 	// This event listener is triggered when the device orientation changes, and it dispatches a 'resize' event to ensure layout adjustments are made.
 	window.addEventListener( 'orientationchange', () => {

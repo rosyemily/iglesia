@@ -17,7 +17,9 @@
 namespace SureCookie\Inc\Services;
 
 use SureCookie\Inc\Functions\Get;
+use SureCookie\Inc\Functions\Sanitize;
 use SureCookie\Inc\Functions\Settings;
+use SureCookie\Inc\Modules\ScriptBlocking\Blocking_Surface;
 use SureCookie\Inc\Modules\ScriptBlocking\Resource_Categories;
 use SureCookie\Inc\Modules\ScriptBlocking\Scan_Scripts;
 use SureCookie\Inc\Modules\ScriptBlocking\Utils as BlockingUtils;
@@ -72,56 +74,7 @@ class ScriptBlockingService {
 	 * @since 1.4.0
 	 */
 	public function get_scanned_resources_payload(): array {
-		$resources = Get::option( SURECOOKIE_SCANNED_RESOURCES_OPTION, [], 'array' );
-
-		/** This filter is documented in inc/api/scanned-resources.php */
-		$resources = apply_filters( 'surecookie_scanned_resources', $resources );
-
-		return is_array( $resources ) ? $this->annotate_gated_category( $resources ) : [];
-	}
-
-	/**
-	 * Add `gated_category` to every scanned resource.
-	 *
-	 * The stored row keeps whatever the scanner guessed, but the blocker drops a
-	 * scan row whose domain is already a catalog pattern and gates it under the
-	 * catalog's category instead. Without this the table reported the scanner's
-	 * guess, so a domain the catalog now treats as essential still displayed as
-	 * Marketing while loading before consent. `category` is left untouched: it is
-	 * the scanner's provenance, and `list_resources()` reports it as such.
-	 *
-	 * @since x.x.x
-	 * @param array<string, mixed> $resources Scanned resources payload.
-	 * @return array<string, mixed>
-	 */
-	private function annotate_gated_category( array $resources ): array {
-		foreach ( [
-			'scripts' => 'script',
-			'iframes' => 'iframe',
-		] as $bucket => $kind ) {
-			if ( ! is_array( $resources[ $bucket ] ?? null ) ) {
-				continue;
-			}
-
-			foreach ( $resources[ $bucket ] as $i => $resource ) {
-				if ( ! is_array( $resource ) ) {
-					continue;
-				}
-
-				$domain = trim( (string) ( $resource['domain'] ?? '' ) );
-				if ( $domain === '' ) {
-					continue;
-				}
-
-				$resources[ $bucket ][ $i ]['gated_category'] = Resource_Categories::catalog_category(
-					$domain,
-					(string) ( $resource['category'] ?? '' ),
-					$kind
-				);
-			}
-		}
-
-		return $resources;
+		return $this->annotate_rows( Get::scanned_resources_for_display() );
 	}
 
 	/**
@@ -169,6 +122,9 @@ class ScriptBlockingService {
 					'type'               => $kind,
 					'domain'             => $domain,
 					'url'                => (string) ( $resource['url'] ?? '' ),
+					// Every catalog pattern this row stands for. A service can have
+					// several on one host and the row covers all of them.
+					'patterns'           => array_values( array_filter( array_map( 'strval', (array) ( $resource['patterns'] ?? [] ) ) ) ),
 					'vendor'             => $vendor,
 					// Scanner rows carry no `source`; only service-injected rows do.
 					'source'             => (string) ( $resource['source'] ?? 'scan' ),
@@ -183,6 +139,12 @@ class ScriptBlockingService {
 					// they can legitimately be missing on an early CLI call.
 					'gcm_managed'        => ! empty( $resource['gcmManaged'] ),
 					'service_slug'       => (string) ( $resource['service_slug'] ?? '' ),
+					// A row is not proof of blocking; say when no pass reaches it.
+					'unenforced_reason'  => (string) ( $resource['unenforced_reason'] ?? '' ),
+					// The one URL the scan sampled for this host names an image,
+					// and an image is never held back.
+					'image_sample'       => ! empty( $resource['image_sample'] ),
+					'enforced'           => ( $resource['unenforced_reason'] ?? '' ) === '',
 				];
 			}
 		}
@@ -309,7 +271,7 @@ class ScriptBlockingService {
 			array_filter(
 				$excluded,
 				static function ( $entry ) use ( $key, $domain ): bool {
-					$entry = trim( (string) $entry );
+					$entry = trim( Sanitize::scalar( $entry ) );
 					return $entry !== $key && $entry !== $domain;
 				}
 			)
@@ -350,17 +312,17 @@ class ScriptBlockingService {
 				continue;
 			}
 
-			$value = strtolower( trim( (string) ( $entry['value'] ?? '' ) ) );
+			$value = strtolower( trim( Sanitize::scalar( $entry['value'] ?? '' ) ) );
 
 			if ( $value === '' ) {
 				continue;
 			}
 
-			$entry_category = sanitize_key( (string) ( $entry['category'] ?? '' ) );
+			$entry_category = sanitize_key( Sanitize::scalar( $entry['category'] ?? '' ) );
 			$entry_category = $entry_category !== '' ? $entry_category : 'uncategorized';
-			$entry_type     = (string) ( $entry['type'] ?? '' );
+			$entry_type     = Sanitize::scalar( $entry['type'] ?? '' );
 			$entry_type     = in_array( $entry_type, [ 'script', 'iframe' ], true ) ? $entry_type : 'any';
-			$entry_location = (string) ( $entry['location'] ?? '' );
+			$entry_location = Sanitize::scalar( $entry['location'] ?? '' );
 
 			if ( $category !== '' && $entry_category !== $category ) {
 				continue;
@@ -372,12 +334,12 @@ class ScriptBlockingService {
 
 			$rules[] = [
 				'value'       => $value,
-				'name'        => trim( (string) ( $entry['name'] ?? '' ) ),
+				'name'        => trim( Sanitize::scalar( $entry['name'] ?? '' ) ),
 				'category'    => $entry_category,
 				'type'        => $entry_type,
 				'location'    => in_array( $entry_location, [ 'head', 'body', 'footer' ], true ) ? $entry_location : 'any',
-				'path'        => strtolower( trim( (string) ( $entry['path'] ?? '' ) ) ),
-				'keywords'    => $this->split_keywords( (string) ( $entry['keywords'] ?? '' ) ),
+				'path'        => strtolower( trim( Sanitize::scalar( $entry['path'] ?? '' ) ) ),
+				'keywords'    => $this->split_keywords( Sanitize::scalar( $entry['keywords'] ?? '' ) ),
 				// Matches the key Custom_Scripts builds for the blocking dataset.
 				'service_key' => 'custom-' . md5( $value ),
 			];
@@ -394,7 +356,7 @@ class ScriptBlockingService {
 	 * @since 1.4.0
 	 */
 	public function create_rule( array $rule ): array {
-		$value = strtolower( trim( (string) ( $rule['value'] ?? '' ) ) );
+		$value = strtolower( trim( Sanitize::scalar( $rule['value'] ?? '' ) ) );
 		$guard = $this->reject_over_broad( $value );
 
 		if ( $guard !== null ) {
@@ -410,7 +372,7 @@ class ScriptBlockingService {
 		$stored = array_values( $this->raw_array( self::SETTING_RULES ) );
 
 		foreach ( $stored as $entry ) {
-			if ( is_array( $entry ) && strtolower( trim( (string) ( $entry['value'] ?? '' ) ) ) === $value ) {
+			if ( is_array( $entry ) && strtolower( trim( Sanitize::scalar( $entry['value'] ?? '' ) ) ) === $value ) {
 				return $this->failure( __( 'A rule for that pattern already exists. Use "update_rule" instead.', 'surecookie' ) );
 			}
 		}
@@ -541,6 +503,100 @@ class ScriptBlockingService {
 	}
 
 	/**
+	 * Add `gated_category`, `unenforced_reason`, `image_sample` and `service_label` to every scanned resource.
+	 *
+	 * The stored row keeps whatever the scanner guessed, but the blocker drops a
+	 * scan row whose domain is already a catalog pattern and gates it under the
+	 * catalog's category instead. Without this the table reported the scanner's
+	 * guess, so a domain the catalog now treats as essential still displayed as
+	 * Marketing while loading before consent. `category` is left untouched: it is
+	 * the scanner's provenance, and `list_resources()` reports it as such.
+	 *
+	 * `unenforced_reason` says whether the blocker will gate the row at all. A
+	 * row is not evidence of blocking: scanners file a stylesheet and an image
+	 * alike as a script, and no pass rewrites an `<img>`. `image_sample` qualifies
+	 * that verdict where the row's one sampled URL names an image: a note beside
+	 * the verdict, never part of it, because one sample cannot speak for every
+	 * tag on a host.
+	 *
+	 * A row the catalog governs is gated under its service's live category: an
+	 * installed row's registry copy goes stale, and a catalog HOST covering the
+	 * row's URL beats the scan row's guess. A catalog PATH does not, because the
+	 * scan row's own pattern still gates the rest of that host (#1313). `service_label`
+	 * names that service, so two of its hosts stop reading as unrelated rows; a
+	 * synthetic key such as `scan_<host>` is not a service and gets neither.
+	 *
+	 * @since 1.5.0
+	 * @param array<string, mixed> $resources Scanned resources payload.
+	 * @return array<string, mixed>
+	 */
+	private function annotate_rows( array $resources ): array {
+		$service_labels = Get::blocking_service_labels();
+		$catalog        = array_fill_keys( array_keys( Resource_Categories::catalog_patterns() ), true );
+
+		foreach ( [
+			'scripts' => 'script',
+			'iframes' => 'iframe',
+		] as $bucket => $kind ) {
+			if ( ! is_array( $resources[ $bucket ] ?? null ) ) {
+				continue;
+			}
+
+			foreach ( $resources[ $bucket ] as $i => $resource ) {
+				if ( ! is_array( $resource ) ) {
+					continue;
+				}
+
+				$domain = trim( (string) ( $resource['domain'] ?? '' ) );
+				if ( $domain === '' ) {
+					continue;
+				}
+
+				$slug     = (string) ( $resource['service_slug'] ?? '' );
+				$service  = Resource_Categories::service_category( $slug );
+				$governed = $service !== null && (
+					( $resource['source'] ?? '' ) === 'service'
+					|| Scan_Scripts::catalog_covers_observed_url( $resource, $catalog )
+				);
+				$gated    = $governed ? $service : Resource_Categories::catalog_category(
+					$domain,
+					(string) ( $resource['category'] ?? '' ),
+					$kind
+				);
+
+				// Omitted from the map when it equals the key, so the slug is
+				// the label rather than a degraded stand-in for it.
+				if ( $service !== null ) {
+					$resources[ $bucket ][ $i ]['service_label'] = $service_labels[ $slug ] ?? $slug;
+				}
+
+				$reason = Blocking_Surface::unenforced_reason(
+					$domain,
+					// The override is what actually gates, and the screen shows
+					// its own unsaved edits on top of this.
+					Resource_Categories::resolve( $domain, $gated, $kind )
+				);
+
+				$resources[ $bucket ][ $i ]['gated_category']    = $gated;
+				$resources[ $bucket ][ $i ]['unenforced_reason'] = $reason;
+				// A note beside that verdict, never in it, and derived FROM it so
+				// the two cannot drift: the claim worth qualifying is exactly the
+				// one the badge is making. Scripts only, because an iframe row's
+				// `url` IS its `<iframe src>`, a carrier the iframe pass rewrites,
+				// so the sample proves the opposite there. An overlay row is out
+				// too: its `url` is a catalog pattern or empty, never an address
+				// a page served.
+				$resources[ $bucket ][ $i ]['image_sample'] = $reason === ''
+					&& $kind === 'script'
+					&& ! isset( $resource['source'] )
+					&& Blocking_Surface::names_an_image( (string) ( $resource['url'] ?? '' ) );
+			}
+		}
+
+		return $resources;
+	}
+
+	/**
 	 * Build the stored row shape from input.
 	 *
 	 * `keywords` is stored as a comma string, which is what the normalizer
@@ -585,7 +641,7 @@ class ScriptBlockingService {
 	 */
 	private function find_rule_index( array $stored, string $value ): ?int {
 		foreach ( $stored as $index => $entry ) {
-			if ( is_array( $entry ) && strtolower( trim( (string) ( $entry['value'] ?? '' ) ) ) === $value ) {
+			if ( is_array( $entry ) && strtolower( trim( Sanitize::scalar( $entry['value'] ?? '' ) ) ) === $value ) {
 				return (int) $index;
 			}
 		}

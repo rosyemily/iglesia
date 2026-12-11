@@ -6,7 +6,7 @@ import {
 	startOfYesterday,
 } from 'date-fns';
 import clsx from 'clsx';
-import { createRoot } from '@wordpress/element';
+import { createRoot, isValidElement } from '@wordpress/element';
 import { twMerge } from 'tailwind-merge';
 import { CHECK_TYPES } from '@/global/constants';
 
@@ -108,8 +108,10 @@ export const mountComponent = ( selector, Component, timeout = 100 ) => {
 
 // Example of checking if a variable is a React component
 export const isReactComponent = ( variable ) => {
-	// Check by verifying the presence of the `$$typeof` property Symbol(react.element) in the variable.
-	return variable && variable?.$$typeof === Symbol.for( 'react.element' );
+	// Delegated to React so the check survives changes to the internal element
+	// symbol, which React 19 renamed from `react.element` to
+	// `react.transitional.element`.
+	return isValidElement( variable );
 };
 
 /**
@@ -326,6 +328,28 @@ export const deepClone = ( obj ) => {
 			key,
 			deepClone( value ),
 		] )
+	);
+};
+
+/**
+ * Removes the unsaved entries that still hold the value that was saved.
+ * Entries edited again while the save request was pending stay unsaved.
+ *
+ * @since x.x.x
+ *
+ * @param {Object} unsaved - Current unsaved values keyed by setting name.
+ * @param {Object} saved   - Snapshot of the values that were submitted.
+ * @return {Object} The unsaved values that the save did not cover.
+ */
+export const omitSavedValues = ( unsaved, saved ) => {
+	const savedValues = saved ?? {};
+
+	return Object.fromEntries(
+		Object.entries( unsaved ?? {} ).filter(
+			( [ key, value ] ) =>
+				! Object.prototype.hasOwnProperty.call( savedValues, key ) ||
+				savedValues[ key ] !== value
+		)
 	);
 };
 

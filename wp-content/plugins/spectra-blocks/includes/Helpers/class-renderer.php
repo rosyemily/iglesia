@@ -27,15 +27,32 @@ class Renderer {
 	public static $icon_array_merged = array();
 
 	/**
+	 * The icon registry as one name => icon map (the chunks merged once).
+	 *
+	 * @since 1.0.10
+	 * @return array<string, array{svg?: array<string, array{width?: int, height?: int, path?: string}>}>
+	 */
+	public static function icons() {
+		if ( empty( self::$icon_array_merged ) ) {
+			foreach ( Core::backend_load_font_awesome_icons() as $value ) {
+				self::$icon_array_merged = array_merge( self::$icon_array_merged, $value );
+			}
+		}
+
+		return self::$icon_array_merged;
+	}
+
+	/**
 	 * Generate SVG.
 	 *
 	 * @since 3.0.0
 	 * @param string  $icon             Icon name or raw SVG content.
 	 * @param boolean $flip_for_rtl     Indicated if the current SVG needs to be flipped in RTL mode.
 	 * @param array   $additional_props Any additional props.
+	 * @param string  $style            Registry variant (`solid`, `regular`, `brands`); else brands, then solid.
 	 * @return void
 	 */
-	public static function svg_html( $icon, $flip_for_rtl = false, $additional_props = array() ) {
+	public static function svg_html( $icon, $flip_for_rtl = false, $additional_props = array(), $style = '' ) {
 		// Handle uploaded SVG (Elementor format).
 		if ( ! empty( $icon ) && is_array( $icon ) && isset( $icon['library'] ) && 'svg' === $icon['library'] && isset( $icon['value']['id'] ) ) {
 			$attachment_id = intval( $icon['value']['id'] );
@@ -60,18 +77,9 @@ class Renderer {
 
 		// Handle FontAwesome icon names (existing logic).
 		$icon = sanitize_text_field( esc_attr( $icon ) );
-		$json = Core::backend_load_font_awesome_icons();
+		$json = self::icons();
 
-		if ( ! empty( $json ) ) {
-			if ( empty( self::$icon_array_merged ) ) {
-				foreach ( $json as $value ) {
-					self::$icon_array_merged = array_merge( self::$icon_array_merged, $value );
-				}
-			}
-			$json = self::$icon_array_merged;
-		}
-
-		// Legacy alias fallback: the library keys icons by FA6 primary name
+		// Legacy alias fallback: the library keys icons by FA7 primary name
 		// only — content authored against an old name ('check-circle')
 		// resolved to nothing and the block rendered an empty wrapper.
 		// Remap through the generated alias index before giving up.
@@ -82,7 +90,7 @@ class Renderer {
 			}
 		}
 
-		$icon_brand_or_solid = isset( $json[ $icon ]['svg']['brands'] ) ? $json[ $icon ]['svg']['brands'] : ( isset( $json[ $icon ]['svg']['solid'] ) ? $json[ $icon ]['svg']['solid'] : array() );
+		$icon_brand_or_solid = $json[ $icon ]['svg'][ $style ] ?? $json[ $icon ]['svg']['brands'] ?? $json[ $icon ]['svg']['solid'] ?? array();
 		$path                = $icon_brand_or_solid['path'] ?? '';
 		$view                = isset( $icon_brand_or_solid['width'] ) && isset( $icon_brand_or_solid['height'] ) ? '0 0 ' . $icon_brand_or_solid['width'] . ' ' . $icon_brand_or_solid['height'] : null;
 
@@ -157,11 +165,22 @@ class Renderer {
 	/**
 	 * Render the background video component if required.
 	 *
+	 * The element is rendered once for the block and shown or hidden per band
+	 * by CSS, so it exists at widths whose background is not a video at all.
+	 * With `autoplay` the browser fetched and decoded the file at every one of
+	 * those widths — a phone visitor paid for a desktop-only video. When any
+	 * band resolves to something other than a video the element is rendered
+	 * with `preload="none"` and no `autoplay`, and `responsive-videos.js`
+	 * starts or stops it for the band actually in view. `autoplay` stays where
+	 * every band is a video, so nothing changes for those blocks.
+	 *
 	 * @since 3.0.0
 	 * @param array $background The background attribute.
+	 * @param bool  $autoplay   Optional. Whether every band shows a video, so the
+	 *                          browser may start it itself. Default true.
 	 * @return void
 	 */
-	public static function background_video( $background ) {
+	public static function background_video( $background, $autoplay = true ) {
 
 		// Get the required data from the background attribute.
 		$background_type = $background['type'] ?? '';
@@ -195,11 +214,44 @@ class Renderer {
 		// Create a separate element that appears before the actual children of this wrapper.
 		?>
 			<div class="<?php echo esc_attr( $background_video_classes ); ?>">
-				<video role="presentation" aria-hidden="true" autoPlay loop muted playsinline>
+				<video role="presentation" aria-hidden="true" loop muted playsinline<?php echo $autoplay ? ' autoPlay' : ' preload="none" data-spectra-deferred="1"'; ?>>
 					<source src="<?php echo esc_url( $sanitized_url ); ?>" type="video/mp4" />
 				</video>
 			</div>
 		<?php
+	}
+
+	/**
+	 * Whether every viewport band of a block resolves to a video background.
+	 *
+	 * Reads the per-device store the way the CSS generator does — each band
+	 * over base, nothing else — so the answer matches what the bands paint.
+	 * The store is the hydrated one: `ResponsiveControls` rebuilds it from
+	 * `style` before a block renders, so `@tablet`/`@mobile` are populated on
+	 * 7.1 content as well as on legacy content.
+	 *
+	 * EVERY band, deliberately: the answer decides whether the browser may
+	 * autoplay the file. Where some band shows an image or nothing, the element
+	 * renders deferred — `preload="none"`, no `autoplay` — and
+	 * `assets/js/responsive-videos.js` attaches the source and starts it for
+	 * the band in view, so a phone visitor never pays for a desktop-only video.
+	 *
+	 * @since 1.0.7
+	 * @param array<string, mixed> $attributes The block attributes.
+	 * @return bool True when base, tablet and mobile all show a video.
+	 */
+	public static function video_on_every_band( $attributes ) {
+		$store = isset( $attributes['responsiveControls'] ) && is_array( $attributes['responsiveControls'] ) ? $attributes['responsiveControls'] : array();
+		$base  = $store['base']['background'] ?? ( $attributes['background'] ?? null );
+
+		foreach ( array( 'base', '@tablet', '@mobile' ) as $device ) {
+			$band = $store[ $device ]['background'] ?? $base;
+			if ( 'video' !== ( is_array( $band ) ? ( $band['type'] ?? '' ) : '' ) ) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**

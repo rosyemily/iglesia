@@ -116,19 +116,31 @@ class Crawl_Optimization {
 	 * @since 1.9.0
 	 */
 	public function remove_replytocom_from_reply_link( $link ) {
-		if ( strpos( $link, 'replytocom' ) === false ) {
-			return $link;
+		// Read and write only real href attributes. Commenter text in other
+		// attributes (data-replyto, aria-label) must never be parsed as markup.
+		$processor = new \WP_HTML_Tag_Processor( $link );
+		while ( $processor->next_tag( [ 'tag_name' => 'a' ] ) ) {
+			$href = $processor->get_attribute( 'href' );
+			if ( ! is_string( $href ) ) {
+				continue;
+			}
+
+			$query = wp_parse_url( $href, PHP_URL_QUERY );
+			if ( ! is_string( $query ) ) {
+				continue;
+			}
+
+			// Match the decoded query key, so "/replytocom/?a=1" is left alone and "?%72eplytocom=3" is still cleaned.
+			wp_parse_str( $query, $args );
+			if ( ! isset( $args['replytocom'] ) ) {
+				continue;
+			}
+
+			// set_attribute() runs esc_url() on href itself.
+			$processor->set_attribute( 'href', remove_query_arg( 'replytocom', $href ) );
 		}
 
-		$updated = preg_replace_callback(
-			'/href=([\'"])(.*?)\1/',
-			static function ( $matches ) {
-				return 'href=' . $matches[1] . esc_url( remove_query_arg( 'replytocom', $matches[2] ) ) . $matches[1];
-			},
-			$link
-		);
-
-		return $updated !== null ? $updated : $link;
+		return $processor->get_updated_html();
 	}
 
 	/**

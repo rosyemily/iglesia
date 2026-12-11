@@ -1,5 +1,6 @@
 import * as actionTypes from './action-types';
 import { applyFilters } from '@wordpress/hooks';
+import { omitSavedValues } from '@/functions/utils';
 /**
  * Reducer returning the viewport state, as keys of breakpoint queries with
  * boolean value representing whether query is matched.
@@ -182,6 +183,14 @@ function reducer( state = DEFAULT_STATE, action ) {
 				...state,
 				unsavedPostSeoMeta: {},
 			};
+		case actionTypes.CLEAR_SAVED_META_SETTINGS:
+			return {
+				...state,
+				unsavedPostSeoMeta: omitSavedValues(
+					state.unsavedPostSeoMeta,
+					action.payload
+				),
+			};
 		case actionTypes.SET_REFRESH_CALLED:
 			return {
 				...state,
@@ -204,6 +213,8 @@ function reducer( state = DEFAULT_STATE, action ) {
 				pageSeoChecks: {
 					...state.pageSeoChecks,
 					[ action.payload.postId ]: {
+						// Keep fields set by the batch request, such as adminMeta.
+						...state.pageSeoChecks[ action.payload.postId ],
 						checks: {
 							...state.pageSeoChecks[ action.payload.postId ]
 								?.checks,

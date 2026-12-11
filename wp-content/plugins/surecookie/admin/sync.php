@@ -16,6 +16,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 use SureCookie\Inc\Functions\Cookie_Identity;
 use SureCookie\Inc\Functions\Get;
+use SureCookie\Inc\Functions\Sanitize;
 use SureCookie\Inc\Functions\Update;
 use SureCookie\Inc\Modules\AssistedScan\Normalizer;
 use SureCookie\Inc\Modules\Services\Declared_Cookies;
@@ -87,12 +88,19 @@ class Sync {
 	 *    seeding, reconcile, first-scan flags, scan-completed diff) defers to the final
 	 *    non-partial call - else a five-page walk fires five diffs and five digest emails.
 	 *
-	 * @param array<string, mixed> $data The scan results.
+	 * Untyped by design: this is an action boundary, so a third-party caller can
+	 * emit it with anything. Nothing to return, so an unusable payload is ignored.
+	 *
+	 * @param mixed $data Expected array<string, mixed> of scan results.
 	 * @since 0.0.1
 	 * @since 1.3.0 Added the `source` and `partial` keys.
 	 * @return void
 	 */
-	public function process_saas_results( array $data ): void {
+	public function process_saas_results( $data = [] ): void {
+		if ( ! is_array( $data ) ) {
+			return;
+		}
+
 		$source     = isset( $data['source'] ) ? sanitize_key( (string) $data['source'] ) : 'saas';
 		$is_cloud   = $source === 'saas';
 		$is_partial = ! empty( $data['partial'] );
@@ -376,6 +384,13 @@ class Sync {
 	private function group_cookies_by_category( array $pages ): array {
 		$cookies_by_category = array_fill_keys( Get::default_cookie_categories_keys(), [] );
 		$seen_signatures     = [];
+		$loaded              = [];
+
+		foreach ( $pages as $page ) {
+			foreach ( $page['scripts'] ?? [] as $script ) {
+				$loaded[ Normalizer::host_only( Sanitize::scalar( $script['domain'] ?? '' ) ) ] = true;
+			}
+		}
 
 		foreach ( $pages as $page ) {
 			foreach ( $page['cookies'] ?? [] as $cookie ) {
@@ -398,8 +413,24 @@ class Sync {
 				}
 
 				// Add transformed cookie.
-				$cookies_by_category[ $category ][] = $this->transform_cookie_data( $cookie, $category );
+				$cookies_by_category[ $category ][] = $this->transform_cookie_data( $cookie, $category, $loaded );
 			}
+		}
+
+		// The signature also hashes path, TTL bucket and HttpOnly, so one cookie can arrive
+		// under several, each classified on its own. Fold them in the store's category order
+		// through its own merge, so the set counts each cookie once and says what the store keeps.
+		$unique = [];
+		foreach ( $cookies_by_category as $rows ) {
+			foreach ( $rows as $row ) {
+				$key            = Cookie_Identity::key_for( $row );
+				$unique[ $key ] = isset( $unique[ $key ] ) ? self::inherit_from_replaced( $row, $unique[ $key ], false ) : $row;
+			}
+		}
+
+		$cookies_by_category = array_fill_keys( array_keys( $cookies_by_category ), [] );
+		foreach ( $unique as $row ) {
+			$cookies_by_category[ $row['category'] ][] = $row;
 		}
 
 		return $cookies_by_category;
@@ -459,7 +490,9 @@ class Sync {
 				}
 
 				if ( ! isset( $declared_by_key[ $key ] ) ) {
-					$merged[ $category ][] = $cookie;
+					// No literal catalog row, but a pattern row may still describe it.
+					// Blanks only, so a scan-resolved value and an admin's correction win.
+					$merged[ $category ][] = $this->fill_from_catalog_pattern( $cookie );
 					continue;
 				}
 
@@ -521,38 +554,74 @@ class Sync {
 	}
 
 	/**
-	 * Transform cookie data to minimal required format.
+	 * The cookie's lifetime in days, taken from the scan's own clock.
+	 *
+	 * Derived here rather than at render time: `expires_at` is the instant observed
+	 * during the scan, so re-deriving it later counts down and a stale row eventually
+	 * reads 0. A session cookie has no expiry at all, hence the empty string and the
+	 * separately carried bucket.
 	 *
 	 * @param array<string, mixed> $cookie Raw cookie data from API.
+	 * @since 1.5.0
+	 * @return string Day count, or an empty string.
+	 */
+	private function scan_duration( array $cookie ): string {
+		$expires_at = strtotime( (string) ( $cookie['expires_at'] ?? '' ) );
+
+		if ( $expires_at === false ) {
+			return '';
+		}
+
+		$days = (int) ceil( ( $expires_at - time() ) / DAY_IN_SECONDS );
+
+		return $days > 0 ? (string) $days : '';
+	}
+
+	/**
+	 * Transform cookie data to minimal required format.
+	 *
+	 * @param array<string, mixed> $cookie   Raw cookie data from API.
 	 * @param string               $category Cookie category.
+	 * @param array<string, bool>  $loaded   Script hosts this scan's pages loaded.
 	 * @since 0.0.1
+	 * @since 1.8.0 Takes the script hosts the scan loaded, to vouch for `set_via`.
 	 * @return array<string, mixed> Minimal cookie data.
 	 */
-	private function transform_cookie_data( array $cookie, string $category ): array {
+	private function transform_cookie_data( array $cookie, string $category, array $loaded = [] ): array {
 		// Use signature_id as the unique identifier.
 		$signature_id = $cookie['signature_id'] ?? '';
+		$setter       = self::vouched_setter( $cookie, $loaded );
 
 		$transformed = [
 			// Cookie properties.
-			'name'         => $cookie['name'] ?? '',
-			'value'        => $cookie['value'] ?? '',
-			'domain'       => $cookie['domain'] ?? '',
-			'path'         => $cookie['path'] ?? '/',
-			'expires'      => $cookie['expires_at'] ?? null,
-			'httpOnly'     => ! empty( $cookie['http_only'] ),
-			'secure'       => ! empty( $cookie['secure'] ),
-			'sameSite'     => $cookie['same_site'] ?? 'lax',
-			'category'     => $category,
+			'name'          => $cookie['name'] ?? '',
+			'value'         => $cookie['value'] ?? '',
+			'domain'        => $cookie['domain'] ?? '',
+			'path'          => $cookie['path'] ?? '/',
+			'expires'       => $cookie['expires_at'] ?? null,
+			'duration'      => $this->scan_duration( $cookie ),
+			'expiry_bucket' => sanitize_key( (string) ( $cookie['expiry_bucket'] ?? '' ) ),
+			// The host that SET the cookie. `domain` is only its scope, so a
+			// `.google.com` scope stood in for the setter and Pro's guard held
+			// every Google subdomain on it, booking pages included
+			// (surecookie-pro#522). Internal: PUBLIC_COOKIE_FIELDS is a whitelist.
+			'set_via'       => $setter,
+			'httpOnly'      => ! empty( $cookie['http_only'] ),
+			'secure'        => ! empty( $cookie['secure'] ),
+			'sameSite'      => $cookie['same_site'] ?? 'lax',
+			'category'      => $category,
 
 			// Cookie policy display fields.
 			// Scan API exposes the vendor as 'owner' ('vendor' kept for back-compat), never
-			// 'provider'; read those first, fall back to the setter domain ('set_via').
-			'provider'     => $this->resolve_cookie_provider( $cookie ),
-			'description'  => $cookie['description'] ?? '',
-			'purpose'      => $cookie['purpose'] ?? '',
+			// 'provider'; read those first, fall back to the setter this scan vouched for.
+			// Purpose and description both read through Sanitize::purpose(): the API sends
+			// the canonical's AI sentence, and a non-answer was published verbatim (#1462).
+			'provider'      => $this->resolve_cookie_provider( $cookie, $setter ),
+			'description'   => Sanitize::purpose( $cookie['description'] ?? '' ),
+			'purpose'       => Sanitize::purpose( $cookie['purpose'] ?? '' ),
 
 			// Unique identifier for deduplication.
-			'signature_id' => $signature_id,
+			'signature_id'  => $signature_id,
 		];
 
 		// Which scanner observed this cookie. Carried only when the scan declares it, so a
@@ -571,33 +640,88 @@ class Sync {
 	}
 
 	/**
+	 * The scan's setter host, kept only where this scan can vouch for it.
+	 *
+	 * The API pooled one site's setter into every site's results, so Pro held strangers like cookiebot.com.
+	 * Kept: a host inside the cookie's own domain, or a script this scan loaded writing a cookie this
+	 * site's own pages can set (`_fbp` by connect.facebook.net), which Pro reads as evidence, not a hold.
+	 *
+	 * @param array<string, mixed> $cookie Raw cookie data from the scan.
+	 * @param array<string, bool>  $loaded Script hosts this scan's pages loaded.
+	 * @since 1.8.0
+	 * @return string The setter host, or an empty string.
+	 */
+	private static function vouched_setter( array $cookie, array $loaded ): string {
+		$setter = Normalizer::host_only( Sanitize::scalar( $cookie['set_via'] ?? '' ) );
+		$scope  = Sanitize::scalar( $cookie['domain'] ?? '' );
+
+		return Normalizer::host_within( $setter, $scope )
+			|| ( isset( $loaded[ $setter ] ) && Normalizer::host_within( Normalizer::request_host(), $scope ) )
+			? $setter : '';
+	}
+
+	/**
+	 * Fill a scanned cookie's blank curated fields from a catalog pattern.
+	 *
+	 * The exact name+domain key a literal match needs is one a pattern row can
+	 * never satisfy, so a dynamic name kept the blank Purpose (#1202).
+	 *
+	 * @param array<string, mixed> $cookie Scanned cookie.
+	 * @since 1.5.1
+	 * @return array<string, mixed>
+	 */
+	private function fill_from_catalog_pattern( array $cookie ): array {
+		$details = Declared_Cookies::get_instance()->catalog_details_for( $cookie );
+
+		if ( $details === [] ) {
+			return $cookie;
+		}
+
+		foreach ( [ 'provider', 'purpose', 'description', 'duration' ] as $field ) {
+			if ( empty( $cookie[ $field ] ) && ! empty( $details[ $field ] ) ) {
+				$cookie[ $field ] = $details[ $field ];
+			}
+		}
+
+		return $cookie;
+	}
+
+	/**
 	 * Resolve the display provider for a scanned cookie.
 	 *
 	 * The scan API reports the vendor under 'owner' (mirrored in 'vendor'); both are null
-	 * when no approved canonical exists yet. 'set_via' (the setter script's domain) is a
-	 * usable last resort so the column is not left blank.
+	 * when no approved canonical exists yet. The setter host is a usable last resort so
+	 * the column is not left blank, but only the VOUCHED one: the API pooled other sites'
+	 * setters, and the raw value named strangers on a legal disclosure page (#1527).
 	 *
 	 * @param array<string, mixed> $cookie Raw cookie data from API.
+	 * @param string               $setter Setter host this scan vouched for, or ''.
 	 * @since 1.3.0
+	 * @since 1.7.0 Site-owned cookies take the site's own identity over the canonical.
+	 * @since 1.8.1 Falls back to the vouched setter, never the API's raw one.
 	 * @return string Provider name, or an empty string when nothing is known.
 	 */
-	private function resolve_cookie_provider( array $cookie ): string {
+	private function resolve_cookie_provider( array $cookie, string $setter = '' ): string {
 		// Classified vendor wins, then the bundled catalog (a real name like "Google
-		// Analytics" where set_via only has a hostname; consulting it keeps a re-scan from
-		// downgrading a row the catalog backfill resolved). set_via is the last resort.
-		$candidates = [
-			$cookie['owner'] ?? null,
-			$cookie['vendor'] ?? null,
-			Declared_Cookies::get_instance()->catalog_provider_for( $cookie ),
-			$cookie['set_via'] ?? null,
-		];
+		// Analytics" where the setter only has a hostname; consulting it keeps a re-scan
+		// from downgrading a row the catalog backfill resolved). The setter is the last resort.
+		// A cookie only this site can own takes none of the API's three attributions: every
+		// one is keyed on the cookie NAME and shared across sites, so a single bad approval
+		// named a stranger as the provider of PHPSESSID (#1274).
+		$candidates = Normalizer::is_site_owned_cookie( $cookie )
+			? [
+				Declared_Cookies::get_instance()->catalog_provider_for( $cookie ),
+				Cookie_Identity::first_party_domain(),
+			]
+			: [
+				$cookie['owner'] ?? null,
+				$cookie['vendor'] ?? null,
+				Declared_Cookies::get_instance()->catalog_provider_for( $cookie ),
+				$setter,
+			];
 
 		foreach ( $candidates as $candidate ) {
-			if ( ! is_string( $candidate ) ) {
-				continue;
-			}
-
-			$provider = sanitize_text_field( trim( $candidate ) );
+			$provider = Sanitize::vendor( $candidate );
 			if ( $provider !== '' ) {
 				return $provider;
 			}
@@ -854,13 +978,33 @@ class Sync {
 	 * `uncategorized` category. Cloud-path counterpart of
 	 * {@see Normalizer::merge_without_downgrade()}, on the stored row shape.
 	 *
-	 * @param array<string, mixed> $incoming Row about to be stored.
-	 * @param array<string, mixed> $existing Row it replaces.
+	 * @param array<string, mixed> $incoming    Row about to be stored.
+	 * @param array<string, mixed> $existing    Row it replaces.
+	 * @param bool                 $honour_pins Leave a pinned cookie's category alone. Off when folding a
+	 *                                          scan's own siblings, which must stay the scanner's view.
 	 * @since 1.3.1
+	 * @since 1.8.0 Added $honour_pins.
 	 * @return array<string, mixed>
 	 */
-	private static function inherit_from_replaced( array $incoming, array $existing ): array {
-		foreach ( [ 'provider', 'purpose', 'description', 'expires' ] as $field ) {
+	private static function inherit_from_replaced( array $incoming, array $existing, bool $honour_pins = true ): array {
+		// 'duration' carries the catalog's authored day count, which no scan reports.
+		// Omitting it dropped that value whenever a scan replaced the row, while
+		// First_Party_Repair::CURATED_FIELDS had always carried it. A session-scoped
+		// observation is a retraction, so it must not inherit a day count back.
+		$fields = [ 'provider', 'purpose', 'description', 'expires', 'duration', 'expiry_bucket' ];
+
+		// A stored provider naming an unrelated website must not outlive the scan that
+		// wrote it: inheriting it kept a stranger on the policy forever (#1527). Blank is
+		// deliberate - the catalog or the next scan can still fill the cell.
+		if ( Normalizer::is_stranger_provider( $existing ) ) {
+			$fields = array_diff( $fields, [ 'provider' ] );
+		}
+
+		if ( ( $incoming['expiry_bucket'] ?? '' ) === 'session' ) {
+			$fields = array_diff( $fields, [ 'duration' ] );
+		}
+
+		foreach ( $fields as $field ) {
 			if ( self::is_blank_field( $incoming[ $field ] ?? null ) && ! self::is_blank_field( $existing[ $field ] ?? null ) ) {
 				$incoming[ $field ] = $existing[ $field ];
 			}
@@ -881,7 +1025,7 @@ class Sync {
 		if ( ( $incoming['category'] ?? '' ) === 'uncategorized'
 			&& $existing_category !== ''
 			&& $existing_category !== 'uncategorized'
-			&& CookieCategoryMemory::remembered_category( $incoming ) === ''
+			&& ( ! $honour_pins || CookieCategoryMemory::remembered_category( $incoming ) === '' )
 		) {
 			$incoming['category'] = $existing_category;
 		}

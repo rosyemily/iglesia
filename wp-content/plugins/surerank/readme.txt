@@ -2,10 +2,10 @@
 Contributors: brainstormforce
 Donate link: https://www.paypal.me/BrainstormForce
 Tags: seo, structured data, xml sitemap, schema, google search console
-Requires at least: 6.8
-Tested up to: 7.1
-Requires PHP: 8.0
-Stable tag: 1.10.0
+Requires at least: 6.7
+Tested up to: 7.2
+Requires PHP: 7.4
+Stable tag: 1.11.3
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -26,7 +26,7 @@ We wanted to change that.
 
 SureRank is a simple, lightweight SEO assistant designed for anyone - whether you're launching your first website or managing dozens of sites. No more intimidating dashboards or features you’ll never use. Just clean, clear guidance focused on what really moves the needle.
 
-<a href="https://bsf.io/surerank-demo" target="_blank" rel="">Try the live demo of SureRank</a>
+<a href="https://bsf.io/surerank-demo" target="_blank" rel="">Try the live demo of SureRank.</a>
 
 We cut the fluff and focused on fundamentals:
 
@@ -311,6 +311,67 @@ Brainstorm Force
 
 
 == Changelog ==
+= 1.11.3 - 07-December-2026 =
+* New: Schema - Added TechArticle as an Article schema type.
+* Fix: Import - Importing from Rank Math or Yoast no longer turns on noindex for paginated pages, and sites already affected are repaired.
+* Fix: Analyze - Focus keywords that start or end with punctuation now match, including in the URL check.
+* Fix: Settings - The settings sidebar no longer shows empty when a section is opened from a direct link.
+* Fix: SEO Checks - Fixed a fatal error when the checks received a single post ID.
+
+= 1.11.2 - 23-November-2026 =
+* Improvement: AI Ready - AI Ready Checks and Content Signals are now available, SureRank Pro 1.12.0 unlocks them.
+* Improvement: Sitemap - XML sitemaps stay styled in browsers that no longer run XSLT, such as Chrome 158 and later.
+* Improvement: Hardened the security of the plugin.
+* Fix: Analyze - Custom-field variables, including user fields and fields starting with an underscore, now resolve in the content analysis.
+* Fix: Classic Editor - The URL length check now counts the full permalink, so it matches the result in the post list.
+* Fix: Editor - SEO settings are no longer loaded from an old browser or CDN cache copy.
+
+= 1.11.1 - 12-November-2026 =
+* Improvement: AI Ready - LLMs.txt is now marked as available.
+* Improvement: Compatibility - Shows a notice to update SureRank Pro or SureRank Business when it is older than the active SureRank version.
+* Improvement: Hardened the security of the plugin.
+
+= 1.11.0 - 09-November-2026 =
+* New: AI Ready - Added the AI Ready menu with an opt-in, Markdown as the first feature, and LLMs.txt, Site Checks and Content Signals marked as coming soon.
+* New: Admin - Show the meta title and description in post lists, enabled with the surerank_show_meta_in_admin_list filter.
+* Improvement: Hardened the security of the plugin.
+= 1.10.3 - 27-October-2026 =
+* Fix: Compatibility - Restored the SureRank toolbar button and side panel in Bricks 2.4.
+* Fix: Compatibility - The media picker for the social image now opens above the SureRank panel in Etch.
+* Fix: Security - Editor variables and AI generation now check permissions for the specific post or term.
+* Fix: Schema - Saving schemas no longer turns off global schemas that were left out of the request.
+* Fix: SEO Popup - Switching rows no longer lets a late response overwrite the selected post's data.
+* Fix: SEO Popup - Saving no longer clears newer edits, and the unsaved changes warning now shows for new edits.
+* Fix: Sitemap - The taxonomy sitemap index no longer lists empty pages.
+* Fix: Sitemap - Changing a term's noindex setting now refreshes its taxonomy sitemap.
+* Fix: Sitemap - During a background rebuild, the last complete sitemap is served instead of a partial one.
+* Fix: Sitemap - Legacy sitemap redirects now keep the site's subdirectory.
+* Fix: Uninstall - On multisite, deleting the plugin only removes data from sites that opted in.
+= 1.10.2 - 05-October-2026 =
+* New: Compatibility - Added Etch page builder support with the SEO analyzer available inside the builder.
+* New: Schema - Added %post.meta_title% and %post.meta_description% variables so schema fields can reuse the SEO meta values.
+* Improvement: Sitemap - Background queue progress writes are throttled to reduce database load on large sites.
+* Fix: Meta Box - The SEO meta box failed to load or save on hosts whose firewall challenges REST URLs ending in "settings".
+* Fix: WooCommerce - The shop page's saved SEO meta is now applied on the front end.
+* Fix: Analyzer - Stale broken-link records saved before 1.9.3 are now cleared from post meta.
+* Fix: Analyzer - Rendered content is parsed as UTF-8 without requiring the mbstring extension.
+* Fix: MCP - The MCP route now keeps registering reliably, and the dashboard surfaces it when it does not.
+* Fix: Frontend - Meta output now resolves the queried post from the main query instead of the global post.
+* Fix: Frontend - 404 pages no longer output a canonical tag and now emit noindex.
+* Fix: Breadcrumbs - Product and WooCommerce pages no longer break when a plugin changes how the product category list is ordered.
+* Fix: Compatibility - Bricks pages with a query loop no longer save empty when translated via WPML with Page Level Checks enabled.
+* Fix: Sitemap - Removed a leftover background sitemap queue entry that could cause some hosts to repeatedly warn about excessive database updates.
+* Fix: Sitemap - Image entries with empty or relative URLs are now skipped or made absolute, so the sitemap no longer reports invalid image URLs.
+= 1.10.1 - 09-September-2026 =
+* New: SureRank AI - Added a dedicated SureRank AI screen to connect your account, view monthly usage, and manage AI features, with Learn More links per feature.
+* Fix: Schema - The Person schema no longer fills in the post author's email address by default. Sites that saved this setting on an earlier version have the saved value cleared automatically on update, and see a note on the Schema screen explaining the change. Props Vaibhav Narkhede via WPScan for the responsible disclosure.
+* Fix: Schema - Saving a page's Schema tab no longer freezes a copy of your site-wide schema onto that page, so later changes to global schema apply to it as expected.
+* Fix: Compatibility - Admin screens no longer render blank on sites running React 19 (e.g. WordPress.com).
+* Fix: Social - article:modified_time now uses the site timezone, matching article:published_time instead of reporting GMT.
+* Fix: Sitemap - hreflang alternates are no longer emitted for missing translations, and the translated home page now uses the correct URL.
+* Fix: Site SEO Audit - A CDN serving a stale copy of the homepage is now reported as a stale copy instead of missing meta tags.
+* Fix: Schema - Word count now handles Arabic and other multibyte content correctly.
+* Fix: Copy - Added missing space before 'Learn More' in the Contribute to SureRank description.
 = 1.10.0 - 19-August-2026 =
 * New: Content Generation - Bulk content generation is now available in the free plugin.
 * New: Migration - Added migration support for The SEO Framework.

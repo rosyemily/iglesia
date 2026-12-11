@@ -28,7 +28,8 @@ if ( ! defined( 'ABSPATH' ) ) {
  * @since 0.0.1
  */
 class SaasClient {
-	use GetInstance, IpManager;
+	use GetInstance;
+	use IpManager;
 
 	/**
 	 * Option key for storing active scan data.
@@ -107,6 +108,15 @@ class SaasClient {
 	public const LAST_OUTCOME_TRANSIENT = 'surecookie_last_scan_outcome';
 
 	/**
+	 * How the last scan ended when it did NOT complete: failed or cancelled.
+	 * Neither leaves a history row or an outcome, so without it the UI could only
+	 * report such a run as finished or say nothing at all.
+	 *
+	 * @since 1.8.0
+	 */
+	public const LAST_END_TRANSIENT = 'surecookie_last_scan_end';
+
+	/**
 	 * Polling interval in seconds.
 	 * Backend polling via WP Cron - 60 seconds to avoid WP_CRON_LOCK_TIMEOUT conflicts.
 	 * Frontend polling (TanStack Query) still runs every 6 seconds for real-time user feedback.
@@ -117,6 +127,37 @@ class SaasClient {
 	 * Maximum polling attempts (30 minutes = 30 attempts at 60 second intervals).
 	 */
 	public const MAX_POLL_ATTEMPTS = 30;
+
+	/**
+	 * Option that claims the poll, held through result fetching so only one
+	 * poll runs. Its value is "claim time:owner token"; see acquire_poll_lock().
+	 *
+	 * @since 1.7.0
+	 */
+	public const POLL_LOCK_OPTION = 'surecookie_scan_poll_lock';
+
+	/**
+	 * A claim older than this was left by a request that died mid-poll and is
+	 * taken over. Longer than any healthy poll, short enough to retry in minutes.
+	 *
+	 * @since 1.7.0
+	 */
+	public const POLL_LOCK_TTL = 300;
+
+	/**
+	 * Marks a cloud scan that just ended, so the UI's first status read after the
+	 * active scan clears can run its completion path. The assisted walk keeps its own.
+	 *
+	 * @since 1.7.0
+	 */
+	public const JUST_FINISHED_TRANSIENT = 'surecookie_scan_just_finished';
+
+	/**
+	 * Outlives the UI's status poll interval, nothing more.
+	 *
+	 * @since 1.7.0
+	 */
+	public const JUST_FINISHED_TTL = 45;
 
 	/**
 	 * Transient that locks concurrent registration calls.
@@ -150,7 +191,7 @@ class SaasClient {
 	 * Handshake kept alive after a failed verification so Retry can re-run step 2
 	 * against the same token; step 1 would mint a new one and void the TXT record.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 */
 	public const PENDING_HANDSHAKE_TRANSIENT = 'surecookie_pending_handshake';
 
@@ -158,9 +199,17 @@ class SaasClient {
 	 * Handshake TTL - DNS can take a day. The nonce alone grants nothing, since
 	 * completing still requires proving domain control.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 */
 	public const PENDING_HANDSHAKE_TTL = DAY_IN_SECONDS;
+
+	/**
+	 * Value of the poll claim this request holds, so release removes only its own.
+	 *
+	 * @since 1.7.0
+	 * @var string
+	 */
+	private string $poll_lock_token = '';
 
 	/**
 	 * Constructor
@@ -288,10 +337,17 @@ class SaasClient {
 	/**
 	 * Add custom cron interval for polling.
 	 *
-	 * @param array<string, array<string, mixed>> $schedules Existing cron schedules.
-	 * @return array<string, array<string, mixed>>
+	 * Untyped by design: cron_schedules is heavily filtered, and a third-party
+	 * callback that forgets to return hands us null on every cron spawn.
+	 *
+	 * @param mixed $schedules Expected array<string, array<string, mixed>> of cron schedules.
+	 * @return mixed Schedules with ours added, or $schedules untouched.
 	 */
-	public function add_cron_interval( array $schedules ): array {
+	public function add_cron_interval( $schedules = [] ) {
+		if ( ! is_array( $schedules ) ) {
+			return $schedules;
+		}
+
 		$schedules['surecookie_poll_interval'] = [
 			'interval' => self::POLL_INTERVAL,
 			'display'  => __( 'Every 1 Minute (SureCookie Polling)', 'surecookie' ),
@@ -388,7 +444,7 @@ class SaasClient {
 	 * @return bool
 	 */
 	public static function is_local_site(): bool {
-		return self::is_local_url( Utils::get_site_url() );
+		return self::is_local_url( Utils::get_home_url() );
 	}
 
 	/**
@@ -424,8 +480,10 @@ class SaasClient {
 			];
 		}
 
-		$site_id  = Utils::generate_site_id();
-		$base_url = Utils::get_site_url();
+		$site_id = Utils::generate_site_id();
+		// The Site Address, not the WordPress Address: this is the base the scanner
+		// crawls and the one the SaaS registered the site under.
+		$base_url = Utils::get_home_url();
 
 		// 64-char hex token; site-context-bound while staying compatible with
 		// Blocker::is_scan_bypass_request() strict token format validation.
@@ -446,6 +504,7 @@ class SaasClient {
 		// Reset per-scan reach + outcome so this scan's block detection is clean.
 		delete_transient( self::SCAN_REACH_TRANSIENT );
 		delete_transient( self::LAST_OUTCOME_TRANSIENT );
+		self::clear_scan_end();
 
 		$request_body = [
 			'site_id'           => $site_id,
@@ -594,6 +653,9 @@ class SaasClient {
 			'started_at'    => time(),
 			'poll_attempts' => 0,
 		];
+
+		// A new run must not inherit the previous run's terminal marker.
+		$this->clear_just_finished();
 
 		// Non-autoloaded: this payload carries the full page list and is only read by the
 		// scanner UI and poll cron, so it must not bloat the alloptions cache every request.
@@ -898,130 +960,34 @@ class SaasClient {
 	}
 
 	/**
-	 * Poll scan status (cron callback).
+	 * Poll scan status (cron callback, also run by the on-demand sync).
+	 *
+	 * One poll at a time, held through result fetching: WP-Cron and the on-demand
+	 * sync both land here, and a second entry that also saw "completed" fetched and
+	 * processed the same results again and interleaved the progress log.
 	 *
 	 * @since 0.0.1
 	 * @return void
 	 */
 	public function poll_scan_status(): void {
-		$active_scan = $this->get_active_scan();
-
-		if ( empty( $active_scan ) || empty( $active_scan['group_id'] ) ) {
-			$this->unschedule_polling();
+		if ( ! $this->acquire_poll_lock() ) {
 			return;
 		}
 
-		$group_id      = $active_scan['group_id'];
-		$poll_attempts = $active_scan['poll_attempts'] ?? 0;
+		try {
+			// Read the scan under the claim, from the table: the poll that just released
+			// it may have finished the scan, and this request's option cache would not know.
+			wp_cache_delete( self::SCAN_OPTION_KEY, 'options' );
+			$active_scan = $this->get_active_scan();
 
-		Logger::get_instance()->save_log( sprintf( 'Status check: attempt %d of %d.', $poll_attempts + 1, self::MAX_POLL_ATTEMPTS ) );
-
-		// Check if max attempts exceeded.
-		if ( $poll_attempts >= self::MAX_POLL_ATTEMPTS ) {
-			Logger::get_instance()->save_log( 'Max polling attempts reached. Marking scan as failed.' );
-			$this->handle_scan_failure( __( 'Scan timed out. Please try again.', 'surecookie' ) );
-			return;
-		}
-
-		// Increment poll attempts.
-		$active_scan['poll_attempts'] = $poll_attempts + 1;
-		Update::option( self::SCAN_OPTION_KEY, $active_scan );
-
-		// Check status.
-		$status_result = $this->check_scan_status( $group_id );
-
-		if ( $status_result['status'] === 'error' ) {
-			Logger::get_instance()->save_log( 'Status check returned error: ' . ( $status_result['error'] ?? 'Unknown' ) );
-			// Continue polling, might be temporary network issue.
-			return;
-		}
-
-		Logger::get_instance()->save_log( sprintf( 'Current status: %s.', $status_result['status'] ) );
-
-		// Persist progress, errors, and ETA into active scan option for frontend display.
-		$needs_update = false;
-
-		if ( ! empty( $status_result['progress'] ) ) {
-			$prev_completed = $active_scan['progress']['completed_pages'] ?? 0;
-			$new_completed  = $status_result['progress']['completed_pages'] ?? 0;
-
-			$active_scan['progress'] = $status_result['progress'];
-			$needs_update            = true;
-
-			// Track when progress last changed for smart stuck detection.
-			if ( $new_completed !== $prev_completed ) {
-				$active_scan['last_progress_change_at'] = time();
+			if ( empty( $active_scan['group_id'] ) ) {
+				$this->unschedule_polling();
+				return;
 			}
 
-			// Log user-friendly progress message.
-			Logger::get_instance()->save_log(
-				sprintf(
-					/* translators: 1: completed pages count, 2: total pages count */
-					__( 'Progress: %1$d of %2$d pages scanned.', 'surecookie' ),
-					$status_result['progress']['completed_pages'],
-					$status_result['progress']['total_pages']
-				)
-			);
-
-			if ( $status_result['progress']['failed_pages'] > 0 ) {
-				Logger::get_instance()->save_log(
-					sprintf(
-						/* translators: %d: number of failed pages */
-						__( '%d page(s) failed to scan.', 'surecookie' ),
-						$status_result['progress']['failed_pages']
-					)
-				);
-			}
-		}
-
-		if ( ! empty( $status_result['error_details'] ) ) {
-			$active_scan['error_details'] = $status_result['error_details'];
-			$needs_update                 = true;
-		}
-
-		if ( ! empty( $status_result['estimated_remaining_seconds'] ) ) {
-			$active_scan['estimated_remaining_seconds'] = $status_result['estimated_remaining_seconds'];
-			$needs_update                               = true;
-		}
-
-		if ( $needs_update ) {
-			Update::option( self::SCAN_OPTION_KEY, $active_scan );
-		}
-
-		switch ( $status_result['status'] ) {
-			case 'completed':
-				Logger::get_instance()->save_log( __( 'Scan completed!', 'surecookie' ) );
-				Logger::get_instance()->save_log( '' ); // Blank line.
-				$this->handle_scan_completion( $group_id );
-				break;
-
-			case 'failed':
-				// Log per-page error details so users can see what went wrong.
-				if ( ! empty( $status_result['error_details'] ) ) {
-					foreach ( $status_result['error_details'] as $detail ) {
-						Logger::get_instance()->save_log(
-							sprintf(
-								/* translators: 1: page URL, 2: error message */
-								__( 'Page failed: %1$s - %2$s', 'surecookie' ),
-								$detail['url'],
-								$detail['error']
-							)
-						);
-					}
-				}
-				$this->handle_scan_failure( $status_result['error'] ?? __( 'Scan failed on server.', 'surecookie' ) );
-				break;
-
-			case 'queued':
-			case 'running':
-				// Continue polling.
-				Logger::get_instance()->save_log( __( 'Scan is in progress. Checking again…', 'surecookie' ) );
-				Logger::get_instance()->save_log( '' ); // Blank line.
-				break;
-
-			default:
-				Logger::get_instance()->save_log( 'Unknown status: ' . $status_result['status'] );
-				break;
+			$this->run_poll( $active_scan );
+		} finally {
+			$this->release_poll_lock();
 		}
 	}
 
@@ -1038,6 +1004,74 @@ class SaasClient {
 	}
 
 	/**
+	 * Record that a cloud scan just ended. Set before the active scan clears, so
+	 * the first status read that finds it idle reports the finish.
+	 *
+	 * @param array<string, mixed>              $progress      Final progress payload.
+	 * @param array<int, array<string, string>> $error_details Per-page failures.
+	 * @since 1.7.0
+	 * @return void
+	 */
+	public function mark_just_finished( array $progress, array $error_details = [] ): void {
+		self::clear_scan_end();
+		set_transient(
+			self::JUST_FINISHED_TRANSIENT,
+			[
+				'progress' => $progress,
+				'errors'   => $error_details,
+				'at'       => time(),
+			],
+			self::JUST_FINISHED_TTL
+		);
+	}
+
+	/**
+	 * Drop the terminal marker, so a new or cancelled scan cannot report an
+	 * earlier one as finished.
+	 *
+	 * @since 1.7.0
+	 * @return void
+	 */
+	public function clear_just_finished(): void {
+		delete_transient( self::JUST_FINISHED_TRANSIENT );
+	}
+
+	/**
+	 * Terminal status for a cloud scan that just ended, or null when there is none.
+	 *
+	 * Mirrors AssistedScan\Session::peek_just_finished(). Not consumed on read: two
+	 * polls landing together would otherwise report finished then idle faster than
+	 * the screen can see the transition, so it expires on its own. Status stays
+	 * `idle` so the progress bar clears; `just_finished` is what completion keys on.
+	 *
+	 * @since 1.7.0
+	 * @return array<string, mixed>|null
+	 */
+	public function peek_just_finished(): ?array {
+		$marker = get_transient( self::JUST_FINISHED_TRANSIENT );
+
+		if ( ! is_array( $marker ) ) {
+			return null;
+		}
+
+		$progress = is_array( $marker['progress'] ?? null ) ? $marker['progress'] : [];
+		$errors   = is_array( $marker['errors'] ?? null ) ? $marker['errors'] : [];
+		$outcome  = get_transient( self::LAST_OUTCOME_TRANSIENT );
+
+		return [
+			'in_progress'   => false,
+			'status'        => 'idle',
+			'just_finished' => true,
+			'scan_mode'     => 'cloud',
+			'pages_count'   => (int) ( $progress['total_pages'] ?? 0 ),
+			'progress'      => $progress,
+			'error_details' => $errors,
+			'message'       => __( 'Scan finished.', 'surecookie' ),
+			'last_outcome'  => is_array( $outcome ) ? $outcome : null,
+		];
+	}
+
+	/**
 	 * Fetch the daily quota from SaaS (GET /api/scan/quota).
 	 *
 	 * Network errors keep the cached value (offline fallback). Auth errors
@@ -1048,7 +1082,7 @@ class SaasClient {
 	 * @return array{success: bool, quota: array<string, mixed>, plan?: string, message?: string, error_code?: string}
 	 */
 	public function get_quota(): array {
-		$site_url = Utils::get_site_url();
+		$site_url = Utils::get_home_url();
 
 		// Localhost / dev sites can't reach the SaaS - the request would 404 every poll
 		// and spam the log. Surface a dedicated error_code so the UI can react.
@@ -1251,23 +1285,22 @@ class SaasClient {
 	 */
 	public function get_cached_plan(): string {
 		$cached = $this->get_cached_quota();
-		return isset( $cached['_plan'] ) ? (string) $cached['_plan'] : '';
+		// Scan-path writes re-persist the snapshot without the `_plan` sentinel, so fall back
+		// to the plan the SaaS snapshot itself carries rather than reporting nothing.
+		return (string) ( $cached['_plan'] ?? $cached['plan'] ?? '' );
 	}
 
 	/**
 	 * Push the billing-account / license linkage to the SaaS (issue #469).
-	 *
-	 * Fire-and-forget - SaaS queues a tier-refresh job from this and the next
-	 * scan resolves tier from there. We don't block the OAuth callback page.
 	 *
 	 * @since 0.0.1-beta.3
 	 *
 	 * @param string      $account_ref Opaque UUID from billing portal OAuth.
 	 * @param string|null $license_id  SureCart license UUID (Pro path only).
 	 * @param string|null $license_key SureCart license key - one-time only.
-	 * @return bool True if the linkage request was dispatched; false if the site
-	 *              isn't registered yet or there was nothing to send, so the
-	 *              caller keeps retrying until registration lands.
+	 * @return bool True only when the SaaS confirmed the link. Everything else
+	 *              (unregistered, nothing to send, transport, auth, quota or
+	 *              validation failure) is false, so the caller keeps retrying.
 	 */
 	public function link_billing_account( string $account_ref, ?string $license_id = null, ?string $license_key = null ): bool {
 
@@ -1293,18 +1326,217 @@ class SaasClient {
 		$body = (string) wp_json_encode( $payload );
 		$url  = $this->get_api_base_url() . 'site/billing-link';
 
-		wp_remote_post(
+		$response = wp_remote_post(
 			$url,
 			[
-				'method'   => 'POST',
-				'timeout'  => 5,
-				'blocking' => false, // Fire-and-forget.
-				'headers'  => $this->get_request_headers( 'POST', $url, $body ),
-				'body'     => $body,
+				// Only a license_key makes the SaaS verify with SureCart, so the Pro path
+				// gets room for that hop while the OAuth callback keeps a short ceiling.
+				'timeout' => isset( $payload['license_key'] ) ? 15 : 5,
+				'headers' => $this->get_request_headers( 'POST', $url, $body ),
+				'body'    => $body,
 			]
 		);
 
+		// Warning, not error: Logger routes 'error' to WP_CLI::error(), which exits 1.
+		if ( is_wp_error( $response ) ) {
+			Logger::get_instance()->log( 'Billing link failed: ' . $response->get_error_message(), 'warning' );
+			return false;
+		}
+
+		$response_code = (int) wp_remote_retrieve_response_code( $response );
+		$data          = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+
+		// A 401 is deliberately not routed through handle_unauthorized_response(): it treats
+		// site_not_verified as recoverable and clears credentials, which from this background
+		// push would destroy a registration handshake that is still in progress.
+		if ( $response_code !== 200 || ! is_array( $data ) || empty( $data['success'] ) ) {
+			$error_code = is_array( $data ) && isset( $data['error'] ) ? (string) $data['error'] : 'no_error_code';
+			Logger::get_instance()->log( sprintf( 'Billing link failed (HTTP %d): %s', $response_code, $error_code ), 'warning' );
+			return false;
+		}
+
 		return true;
+	}
+
+	/**
+	 * Re-run step 2 after the user has published the DNS record.
+	 *
+	 * @since 1.5.0
+	 * @return array{success: bool, message?: string, code?: string, diagnosis?: string, dns_verification?: array<string, string>|null, verify_url?: string|null}
+	 */
+	public function retry_registration(): array {
+		if ( $this->get_api_key() !== '' ) {
+			return [ 'success' => true ];
+		}
+
+		// Same lock register_site() runs behind: two Retry clicks inside the window
+		// would otherwise both complete the handshake and mint a second key.
+		if ( get_transient( self::REGISTERING_LOCK_TRANSIENT ) !== false ) {
+			return [
+				'success' => false,
+				'code'    => 'registration_in_progress',
+				'message' => __( 'A verification attempt is already running. Please try again in a moment.', 'surecookie' ),
+			];
+		}
+		set_transient( self::REGISTERING_LOCK_TRANSIENT, 1, self::REGISTERING_LOCK_TTL );
+
+		try {
+			return $this->run_pending_handshake();
+		} finally {
+			delete_transient( self::REGISTERING_LOCK_TRANSIENT );
+		}
+	}
+
+	/**
+	 * Record that the last scan ended without completing.
+	 *
+	 * @param string $state   'failed' or 'cancelled'.
+	 * @param string $message What went wrong, when known.
+	 * @since 1.8.0
+	 * @return void
+	 */
+	public static function record_scan_end( string $state, string $message = '' ): void {
+		set_transient(
+			self::LAST_END_TRANSIENT,
+			[
+				'state'   => $state,
+				'message' => $message,
+				'at'      => time(),
+			],
+			DAY_IN_SECONDS
+		);
+	}
+
+	/**
+	 * Forget how the last scan ended, once a newer one starts or completes.
+	 *
+	 * @since 1.8.0
+	 * @return void
+	 */
+	public static function clear_scan_end(): void {
+		delete_transient( self::LAST_END_TRANSIENT );
+	}
+
+	/**
+	 * One status pull for the claimed scan, through completion or failure.
+	 *
+	 * @param array<string, mixed> $active_scan The active scan option value.
+	 * @since 1.7.0
+	 * @return void
+	 */
+	private function run_poll( array $active_scan ): void {
+		$group_id      = $active_scan['group_id'];
+		$poll_attempts = $active_scan['poll_attempts'] ?? 0;
+
+		Logger::get_instance()->save_log( sprintf( 'Status check: attempt %d of %d.', $poll_attempts + 1, self::MAX_POLL_ATTEMPTS ) );
+
+		// Check if max attempts exceeded.
+		if ( $poll_attempts >= self::MAX_POLL_ATTEMPTS ) {
+			Logger::get_instance()->save_log( 'Max polling attempts reached. Marking scan as failed.' );
+			$this->handle_scan_failure( __( 'Scan timed out. Please try again.', 'surecookie' ) );
+			return;
+		}
+
+		// Increment poll attempts.
+		$active_scan['poll_attempts'] = $poll_attempts + 1;
+		Update::option( self::SCAN_OPTION_KEY, $active_scan );
+
+		// Check status.
+		$status_result = $this->check_scan_status( $group_id );
+
+		if ( $status_result['status'] === 'error' ) {
+			Logger::get_instance()->save_log( 'Status check returned error: ' . ( $status_result['error'] ?? 'Unknown' ) );
+			// Continue polling, might be temporary network issue.
+			return;
+		}
+
+		Logger::get_instance()->save_log( sprintf( 'Current status: %s.', $status_result['status'] ) );
+
+		// Persist progress, errors, and ETA into active scan option for frontend display.
+		$needs_update = false;
+
+		if ( ! empty( $status_result['progress'] ) ) {
+			$prev_completed = $active_scan['progress']['completed_pages'] ?? 0;
+			$new_completed  = $status_result['progress']['completed_pages'] ?? 0;
+
+			$active_scan['progress'] = $status_result['progress'];
+			$needs_update            = true;
+
+			// Track when progress last changed for smart stuck detection.
+			if ( $new_completed !== $prev_completed ) {
+				$active_scan['last_progress_change_at'] = time();
+			}
+
+			// Log user-friendly progress message.
+			Logger::get_instance()->save_log(
+				sprintf(
+					/* translators: 1: completed pages count, 2: total pages count */
+					__( 'Progress: %1$d of %2$d pages scanned.', 'surecookie' ),
+					$status_result['progress']['completed_pages'],
+					$status_result['progress']['total_pages']
+				)
+			);
+
+			if ( $status_result['progress']['failed_pages'] > 0 ) {
+				Logger::get_instance()->save_log(
+					sprintf(
+						/* translators: %d: number of failed pages */
+						__( '%d page(s) failed to scan.', 'surecookie' ),
+						$status_result['progress']['failed_pages']
+					)
+				);
+			}
+		}
+
+		if ( ! empty( $status_result['error_details'] ) ) {
+			$active_scan['error_details'] = $status_result['error_details'];
+			$needs_update                 = true;
+		}
+
+		if ( ! empty( $status_result['estimated_remaining_seconds'] ) ) {
+			$active_scan['estimated_remaining_seconds'] = $status_result['estimated_remaining_seconds'];
+			$needs_update                               = true;
+		}
+
+		if ( $needs_update ) {
+			Update::option( self::SCAN_OPTION_KEY, $active_scan );
+		}
+
+		switch ( $status_result['status'] ) {
+			case 'completed':
+				Logger::get_instance()->save_log( __( 'Scan completed!', 'surecookie' ) );
+				Logger::get_instance()->save_log( '' ); // Blank line.
+				$this->handle_scan_completion( $group_id );
+				break;
+
+			case 'failed':
+				// Log per-page error details so users can see what went wrong.
+				if ( ! empty( $status_result['error_details'] ) ) {
+					foreach ( $status_result['error_details'] as $detail ) {
+						Logger::get_instance()->save_log(
+							sprintf(
+								/* translators: 1: page URL, 2: error message */
+								__( 'Page failed: %1$s - %2$s', 'surecookie' ),
+								$detail['url'],
+								$detail['error']
+							)
+						);
+					}
+				}
+				$this->handle_scan_failure( $status_result['error'] ?? __( 'Scan failed on server.', 'surecookie' ) );
+				break;
+
+			case 'queued':
+			case 'running':
+				// Continue polling.
+				Logger::get_instance()->save_log( __( 'Scan is in progress. Checking again…', 'surecookie' ) );
+				Logger::get_instance()->save_log( '' ); // Blank line.
+				break;
+
+			default:
+				Logger::get_instance()->save_log( 'Unknown status: ' . $status_result['status'] );
+				break;
+		}
 	}
 
 	/**
@@ -1441,7 +1673,11 @@ class SaasClient {
 			return [];
 		}
 
-		$current_domain = wp_parse_url( Utils::get_site_url(), PHP_URL_HOST );
+		// The Site Address is what the SaaS keys identity on and what every scanned
+		// permalink carries. Watching the WordPress Address instead meant a site whose
+		// two addresses differ never detected drift, so it kept signing as a site the
+		// same-origin check then refused - permanently, with no way back.
+		$current_domain = wp_parse_url( Utils::get_home_url(), PHP_URL_HOST );
 		if ( $creds['registered_domain'] !== $current_domain ) {
 			Logger::get_instance()->save_log(
 				sprintf(
@@ -1515,7 +1751,9 @@ class SaasClient {
 	 */
 	private function register_site(): array {
 		$site_url = Utils::get_site_url();
-		$domain   = wp_parse_url( $site_url, PHP_URL_HOST );
+		// Identity is the Site Address; $site_url still goes on the wire so the SaaS
+		// can record the WordPress Address alongside it.
+		$domain = wp_parse_url( Utils::get_home_url(), PHP_URL_HOST );
 		if ( empty( $domain ) ) {
 			return [
 				'success' => false,
@@ -1538,6 +1776,10 @@ class SaasClient {
 
 		$register_body = [
 			'site_url'       => $site_url,
+			// Where the REST API actually is. site_url() is the WordPress
+			// Address and the two differ on a subdirectory install, so sending
+			// only the former left the SaaS guessing (surecookie-saas#250).
+			'home_url'       => Utils::get_home_url(),
 			'admin_email'    => $admin_email,
 			'install_nonce'  => $install_nonce,
 			'plugin_version' => SURECOOKIE_VERSION,
@@ -1631,7 +1873,7 @@ class SaasClient {
 	 * @param string $wp_site_id         Site id issued by step 1.
 	 * @param string $install_nonce      Nonce the pending registration was opened with.
 	 * @param string $verification_token Token the REST handler should serve.
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @return array{success: true, data: array<string, mixed>}|array{success: false, message?: string, code?: string, diagnosis?: string, dns_verification?: array<string, string>|null, verify_url?: string|null} Success with `data`, or a failure describing why.
 	 */
 	private function complete_registration( string $wp_site_id, string $install_nonce, string $verification_token ): array {
@@ -1709,7 +1951,7 @@ class SaasClient {
 	 * @param array<string, mixed> $data          Decoded response body.
 	 * @param string               $wp_site_id    Site id issued by step 1.
 	 * @param string               $install_nonce Nonce the pending registration was opened with.
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @return array{success: false, message?: string, code?: string, diagnosis?: string, dns_verification?: array<string, string>|null, verify_url?: string|null}
 	 */
 	private function describe_completion_failure( int $status, array $data, string $wp_site_id, string $install_nonce ): array {
@@ -1794,7 +2036,7 @@ class SaasClient {
 	 * Pull the raw token out of the TXT value the SaaS hands back.
 	 *
 	 * @param string $value TXT record value, `surecookie-verification=<token>`.
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @return string
 	 */
 	private function token_from_dns_value( string $value ): string {
@@ -1805,38 +2047,9 @@ class SaasClient {
 	}
 
 	/**
-	 * Re-run step 2 after the user has published the DNS record.
-	 *
-	 * @since x.x.x
-	 * @return array{success: bool, message?: string, code?: string, diagnosis?: string, dns_verification?: array<string, string>|null, verify_url?: string|null}
-	 */
-	public function retry_registration(): array {
-		if ( $this->get_api_key() !== '' ) {
-			return [ 'success' => true ];
-		}
-
-		// Same lock register_site() runs behind: two Retry clicks inside the window
-		// would otherwise both complete the handshake and mint a second key.
-		if ( get_transient( self::REGISTERING_LOCK_TRANSIENT ) !== false ) {
-			return [
-				'success' => false,
-				'code'    => 'registration_in_progress',
-				'message' => __( 'A verification attempt is already running. Please try again in a moment.', 'surecookie' ),
-			];
-		}
-		set_transient( self::REGISTERING_LOCK_TRANSIENT, 1, self::REGISTERING_LOCK_TTL );
-
-		try {
-			return $this->run_pending_handshake();
-		} finally {
-			delete_transient( self::REGISTERING_LOCK_TRANSIENT );
-		}
-	}
-
-	/**
 	 * Complete a handshake that is already pending, using the stored token.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @return array{success: bool, message?: string, code?: string, diagnosis?: string, dns_verification?: array<string, string>|null, verify_url?: string|null}
 	 */
 	private function run_pending_handshake(): array {
@@ -1849,7 +2062,7 @@ class SaasClient {
 			];
 		}
 
-		$domain = wp_parse_url( Utils::get_site_url(), PHP_URL_HOST );
+		$domain = wp_parse_url( Utils::get_home_url(), PHP_URL_HOST );
 		if ( empty( $domain ) ) {
 			return [
 				'success' => false,
@@ -1874,7 +2087,7 @@ class SaasClient {
 	 *
 	 * @param array<string, mixed> $step2_data Successful step 2 body.
 	 * @param string               $domain     Registered domain.
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @return array{success: bool}
 	 */
 	private function finalize_registration( array $step2_data, string $domain ): array {
@@ -2096,6 +2309,54 @@ class SaasClient {
 	}
 
 	/**
+	 * Claim the poll, or report that another request holds it.
+	 *
+	 * INSERT IGNORE on the options table's unique key is the atomic claim WordPress
+	 * itself uses (WP_Upgrader::create_lock) and works on MySQL and the SQLite drop-in.
+	 * The stale check reads the table: an object cache may still say the row is
+	 * missing after this request lost the insert, and acting on that steals a live claim.
+	 * The claim is only ever read raw, so the option cache is never consulted.
+	 *
+	 * @since 1.7.0
+	 * @return bool True when this request now holds the claim.
+	 */
+	private function acquire_poll_lock(): bool {
+		global $wpdb;
+
+		$token = time() . ':' . wp_generate_password( 12, false );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- The row is the claim, so it is never cached.
+		if ( ! $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", self::POLL_LOCK_OPTION, $token ) ) ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- The claim must be read from the table, see above.
+			$seen = (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::POLL_LOCK_OPTION ) );
+
+			// A claim older than the TTL was left by a request that died mid-poll. Swap
+			// only the exact value seen, so of two requests taking it over one wins.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Compare-and-swap on the claim row.
+			if ( time() - (int) $seen < self::POLL_LOCK_TTL || (int) $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", $token, self::POLL_LOCK_OPTION, $seen ) ) !== 1 ) {
+				return false;
+			}
+		}
+
+		$this->poll_lock_token = $token;
+		return true;
+	}
+
+	/**
+	 * Release the poll claim, only while it is still this request's: a poll that
+	 * outlived the TTL must not delete the claim of the poll that took over.
+	 *
+	 * @since 1.7.0
+	 * @return void
+	 */
+	private function release_poll_lock(): void {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Conditional delete of the claim row, see acquire_poll_lock().
+		$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", self::POLL_LOCK_OPTION, $this->poll_lock_token ) );
+	}
+
+	/**
 	 * Handle scan completion.
 	 *
 	 * @param string $group_id The completed scan group ID.
@@ -2108,6 +2369,13 @@ class SaasClient {
 		// Get results.
 		$results = $this->get_scan_results( $group_id );
 
+		// The fetch is slow: a scan cancelled (or replaced) meanwhile is not this run's to report or clean up.
+		wp_cache_delete( self::SCAN_OPTION_KEY, 'options' );
+		$active_scan = $this->get_active_scan();
+		if ( ( $active_scan['group_id'] ?? '' ) !== $group_id ) {
+			return;
+		}
+
 		if ( ! $results['success'] ) {
 			$this->handle_scan_failure( $results['message'] ?? __( 'Failed to fetch results.', 'surecookie' ) );
 			return;
@@ -2118,11 +2386,17 @@ class SaasClient {
 			$this->process_scan_results( $results['data'] );
 		}
 
-		// Cleanup local state.
-		$this->cleanup_active_scan();
-
+		// Both before the cleanup that flips the UI to idle: on its first status read
+		// after that the drawer fetches the log tail and runs its completion path.
 		Logger::get_instance()->save_log( '' ); // Blank line.
 		Logger::get_instance()->save_log( 'Cookies scanning workflow completed successfully.' );
+
+		$this->mark_just_finished(
+			is_array( $active_scan['progress'] ?? null ) ? $active_scan['progress'] : [],
+			is_array( $active_scan['error_details'] ?? null ) ? $active_scan['error_details'] : []
+		);
+
+		$this->cleanup_active_scan();
 	}
 
 	/**
@@ -2134,6 +2408,8 @@ class SaasClient {
 	 */
 	private function handle_scan_failure( string $error_message ): void {
 		Logger::get_instance()->save_log( 'Scan failed: ' . $error_message );
+
+		self::record_scan_end( 'failed', $error_message );
 
 		// Cleanup local state.
 		$this->cleanup_active_scan();

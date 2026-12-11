@@ -8,6 +8,7 @@
 
 namespace SureCookie\Inc\Functions;
 
+use SureCookie\Inc\Modules\PrivacyPolicy\Countries;
 use SureCookie\Inc\Modules\ScriptBlocking\Resource_Categories;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -20,6 +21,17 @@ if ( ! defined( 'ABSPATH' ) ) {
  * @since 0.0.1
  */
 class Get {
+	/**
+	 * Fields a cookie row may carry into a visitor-facing payload.
+	 *
+	 * The preferences modal renders provider, duration and expires, and a
+	 * withdrawal deletes by name within category, so every other stored field is
+	 * weight each anonymous visitor pays for. The cookie policy page is unaffected:
+	 * it renders Purpose and Domain server-side from the untrimmed rows.
+	 *
+	 * @since 1.6.0
+	 */
+	public const PUBLIC_COOKIE_FIELDS = [ 'id', 'name', 'category', 'provider', 'duration', 'expires' ];
 	/**
 	 * Per-request memo for the category usage tally. Never persisted: the tally
 	 * must stay dynamic so a newly detected cookie or script reveals its category.
@@ -138,7 +150,10 @@ class Get {
 			'analytics'     => [
 				'id'          => 'analytics',
 				'name'        => __( 'Analytics Cookies', 'surecookie' ),
-				'description' => __( 'Help us understand how visitors use our site so we can improve it.', 'surecookie' ),
+				// Named for the processing purpose rather than for our benefit from
+				// it: "so we can improve it" is the vague phrasing German and EU
+				// practice rejects (#1244).
+				'description' => __( 'Measure how this site is used, such as which pages are viewed and where visitors arrive from. Also called reach measurement.', 'surecookie' ),
 				'required'    => false,
 			],
 			'marketing'     => [
@@ -214,27 +229,40 @@ class Get {
 	public static function formatted_custom_cookies() {
 		$custom_cookies = Settings::get( 'custom_cookies' );
 
-		if ( empty( $custom_cookies ) ) {
+		if ( ! is_array( $custom_cookies ) || empty( $custom_cookies ) ) {
 			return [];
 		}
 
 		$formatted_cookies = [];
 
 		foreach ( $custom_cookies as $_custom_cookie ) {
-			$formatted_cookies[ $_custom_cookie['category'] ] [] = [
-				'name'        => $_custom_cookie['name'],
-				'description' => $_custom_cookie['description'],
-				'domain'      => $_custom_cookie['domain'],
+			if ( ! is_array( $_custom_cookie ) ) {
+				continue;
+			}
+
+			// Array-typed settings guarantee neither the row nor the leaf: an array leaf
+			// is an illegal array key, so resolve through Sanitize::scalar() first.
+			$category = Sanitize::scalar( $_custom_cookie['category'] ?? '' );
+			$name     = Sanitize::scalar( $_custom_cookie['name'] ?? '' );
+
+			if ( $category === '' || $name === '' ) {
+				continue;
+			}
+
+			$formatted_cookies[ $category ] [] = [
+				'name'        => $name,
+				'description' => Sanitize::scalar( $_custom_cookie['description'] ?? '' ),
+				'domain'      => Sanitize::scalar( $_custom_cookie['domain'] ?? '' ),
 				'value'       => $_custom_cookie['value'] ?? '',
 				'path'        => $_custom_cookie['path'] ?? '/',
-				'expires'     => $_custom_cookie['expires'],
+				'expires'     => Sanitize::scalar( $_custom_cookie['expires'] ?? '' ),
 				// Custom cookies are authored with an explicit lifetime in days;
 				// carry it through so consumers show the day count instead of re-deriving it from the absolute 'expires' timestamp.
-				'duration'    => $_custom_cookie['duration'] ?? '',
+				'duration'    => Sanitize::scalar( $_custom_cookie['duration'] ?? '' ),
 				'secure'      => $_custom_cookie['secure'] ?? false,
 				'httpOnly'    => $_custom_cookie['httpOnly'] ?? false,
-				'provider'    => $_custom_cookie['provider'] ?? '',
-				'purpose'     => $_custom_cookie['purpose'] ?? '',
+				'provider'    => Sanitize::scalar( $_custom_cookie['provider'] ?? '' ),
+				'purpose'     => Sanitize::scalar( $_custom_cookie['purpose'] ?? '' ),
 			];
 		}
 
@@ -347,56 +375,57 @@ class Get {
 	 * @return array<string> Array of country codes.
 	 */
 	public static function eu_countries(): array {
-		return apply_filters(
-			'surecookie_eu_countries',
-			[
-				'AL',
-				'AD',
-				'AT',
-				'BY',
-				'BE',
-				'BA',
-				'BG',
-				'HR',
-				'CY',
-				'CZ',
-				'DK',
-				'EE',
-				'FI',
-				'FR',
-				'DE',
-				'GR',
-				'HU',
-				'IS',
-				'IE',
-				'IT',
-				'LV',
-				'LI',
-				'LT',
-				'LU',
-				'MK',
-				'MT',
-				'MD',
-				'MC',
-				'ME',
-				'NL',
-				'NO',
-				'PL',
-				'PT',
-				'RO',
-				'RU',
-				'SM',
-				'RS',
-				'SK',
-				'SI',
-				'ES',
-				'SE',
-				'CH',
-				'UA',
-				'GB',
-				'VA',
-			]
-		);
+		$defaults = [
+			'AL',
+			'AD',
+			'AT',
+			'BY',
+			'BE',
+			'BA',
+			'BG',
+			'HR',
+			'CY',
+			'CZ',
+			'DK',
+			'EE',
+			'FI',
+			'FR',
+			'DE',
+			'GR',
+			'HU',
+			'IS',
+			'IE',
+			'IT',
+			'LV',
+			'LI',
+			'LT',
+			'LU',
+			'MK',
+			'MT',
+			'MD',
+			'MC',
+			'ME',
+			'NL',
+			'NO',
+			'PL',
+			'PT',
+			'RO',
+			'RU',
+			'SM',
+			'RS',
+			'SK',
+			'SI',
+			'ES',
+			'SE',
+			'CH',
+			'UA',
+			'GB',
+			'VA',
+		];
+
+		$filtered = apply_filters( 'surecookie_eu_countries', $defaults );
+
+		return is_array( $filtered ) ? $filtered : $defaults;
 	}
 
 	/**
@@ -430,10 +459,29 @@ class Get {
 	 * blocker gated it reaches All Cookies AND the public cookie policy. Read
 	 * the option directly where you intend to write it back.
 	 *
-	 * @since x.x.x
+	 * Shadowing is applied here, after the filter, so every surface that LISTS or
+	 * COUNTS cookies shares one answer and a moved cookie is neither printed nor
+	 * tallied twice (#1237, #1608). Service attribution must not read this set:
+	 * a shadowed row still proves its service receives data, so
+	 * {@see self::declared_cookie_slugs()} reads the unshadowed set instead.
+	 *
+	 * @since 1.5.0
 	 * @return array<string, mixed> Cookies grouped by category id.
 	 */
 	public static function scanned_cookies_for_display(): array {
+		return self::unshadowed( self::scanned_cookies_filtered() );
+	}
+
+	/**
+	 * The scan-observed set with `surecookie_scanned_cookies` applied, nothing dropped.
+	 *
+	 * Private because no display surface may read it: it is the input to shadowing,
+	 * and the one thing service attribution needs that the shadowed set cannot give.
+	 *
+	 * @since 1.9.0
+	 * @return array<string, mixed> Cookies grouped by category id.
+	 */
+	private static function scanned_cookies_filtered(): array {
 		/**
 		 * Filter: the scan-observed cookie set, grouped by category id.
 		 *
@@ -441,7 +489,7 @@ class Get {
 		 * to what is displayed without those rows being written back to the
 		 * option by a read-modify-write caller.
 		 *
-		 * @since x.x.x
+		 * @since 1.5.0
 		 * @param array<string, mixed> $cookies Cookies grouped by category id.
 		 */
 		$cookies = apply_filters(
@@ -450,6 +498,150 @@ class Get {
 		);
 
 		return is_array( $cookies ) ? $cookies : [];
+	}
+
+	/**
+	 * Custom-row categories, keyed by every identity a scanned row can be shadowed on.
+	 *
+	 * A custom cookie is the admin's own record, whether authored by hand or added by a
+	 * Known Service, so on the same identity (name and domain, leading dot ignored) it
+	 * wins wherever it sits and in whichever category. The same name on another domain is
+	 * another cookie and stays. A first-party catalog row is matched on name alone, as a
+	 * site has one `_ga` whichever label of its host the scanner saw it on.
+	 *
+	 * @since 1.9.0
+	 * @return array{0: array<string, string>, 1: array<string, string>} Full keys, then name-only keys.
+	 */
+	private static function custom_shadow_index(): array {
+		$registered = self::registered_category_ids();
+		$keys       = [];
+		$names      = [];
+
+		foreach ( self::formatted_custom_cookies() as $category_id => $rows ) {
+			// A row filed under an id no category has (deleted, or mis-cased) renders
+			// nowhere, so it may not hide the scanned row that still does. Left to
+			// shadow, it took the cookie off the policy and its category out of
+			// categories_in_use() while the cookie was still being set.
+			if ( ! isset( $registered[ (string) $category_id ] ) ) {
+				continue;
+			}
+
+			foreach ( $rows as $row ) {
+				$keys[ Cookie_Identity::key_for( $row ) ]                    = (string) $category_id;
+				$names[ Cookie_Identity::name_key( (string) $row['name'] ) ] = (string) $category_id;
+			}
+		}
+
+		return [ $keys, $names ];
+	}
+
+	/**
+	 * Configured cookie-category ids, as a lookup.
+	 *
+	 * @since 1.9.0
+	 * @return array<string, true>
+	 */
+	private static function registered_category_ids(): array {
+		$ids = [];
+
+		foreach ( (array) Settings::get( 'cookie_categories' ) as $key => $category ) {
+			$id         = is_array( $category ) ? Sanitize::scalar( $category['id'] ?? '' ) : '';
+			$id         = $id !== '' ? $id : (string) $key;
+			$ids[ $id ] = true;
+		}
+
+		return $ids;
+	}
+
+	/**
+	 * The category a custom row has claimed this scanned row under, or null when none has.
+	 *
+	 * @since 1.9.0
+	 * @param mixed                 $row   Scanned cookie row.
+	 * @param array<string, string> $keys  Full identity keys to category.
+	 * @param array<string, string> $names Name-only keys to category.
+	 * @return string|null
+	 */
+	private static function shadow_category( $row, array $keys, array $names ): ?string {
+		if ( ! is_array( $row ) ) {
+			return null;
+		}
+
+		$key = Cookie_Identity::key_for( $row );
+		if ( isset( $keys[ $key ] ) ) {
+			return $keys[ $key ];
+		}
+
+		$name = Cookie_Identity::name_key( (string) ( $row['name'] ?? '' ) );
+
+		return Cookie_Identity::is_first_party( $row ) && isset( $names[ $name ] ) ? $names[ $name ] : null;
+	}
+
+	/**
+	 * Drop any scanned row a custom cookie row already describes.
+	 *
+	 * One rule for the cookie policy, All Cookies and the public payload, or each lists
+	 * its own duplicates (#1237).
+	 *
+	 * @since 1.6.1
+	 * @param array<string, mixed> $scanned Cookies grouped by category id.
+	 * @return array<string, mixed> Cookies grouped by category id.
+	 */
+	private static function unshadowed( array $scanned ): array {
+		[ $keys, $names ] = self::custom_shadow_index();
+
+		if ( $keys === [] ) {
+			return $scanned;
+		}
+
+		foreach ( $scanned as $category_id => $rows ) {
+			if ( ! is_array( $rows ) ) {
+				continue;
+			}
+
+			$scanned[ $category_id ] = array_values(
+				array_filter(
+					$rows,
+					static fn( $row ) => self::shadow_category( $row, $keys, $names ) === null
+				)
+			);
+		}
+
+		return $scanned;
+	}
+
+	/**
+	 * Scan-detected resources as the display surfaces should see them.
+	 *
+	 * The twin of {@see self::scanned_cookies_for_display()}: the stored option
+	 * holds only what a scan observed, while the blocker's own matched set and
+	 * the installed-service overlay arrive through the filter. Read the option
+	 * directly where you intend to write it back.
+	 *
+	 * @since 1.5.1
+	 * @return array<string, mixed> Payload shaped { scripts:[], iframes:[], ... }.
+	 */
+	public static function scanned_resources_for_display(): array {
+		/** This filter is documented in inc/api/scanned-resources.php */
+		$resources = apply_filters(
+			'surecookie_scanned_resources',
+			self::option( SURECOOKIE_SCANNED_RESOURCES_OPTION, [], 'array' )
+		);
+
+		return is_array( $resources ) ? $resources : [];
+	}
+
+	/**
+	 * Project a cookie row down to PUBLIC_COOKIE_FIELDS.
+	 *
+	 * @since 1.6.0
+	 * @param mixed $cookie Stored cookie row.
+	 * @return array<string, mixed>
+	 */
+	public static function public_cookie_row( $cookie ): array {
+		return is_array( $cookie )
+			? array_intersect_key( $cookie, array_flip( self::PUBLIC_COOKIE_FIELDS ) )
+			: [];
 	}
 
 	/**
@@ -471,12 +663,10 @@ class Get {
 				if ( ! is_array( $cookie ) ) {
 					continue;
 				}
-				$flat[] = array_merge(
-					$cookie,
-					[
-						'category' => $category_id,
-						'type'     => 'scanned',
-					]
+				// Projected here rather than at the display getter: this is the only
+				// caller, and the cookie policy reads that getter for its full rows.
+				$flat[] = self::public_cookie_row(
+					array_merge( $cookie, [ 'category' => $category_id ] )
 				);
 			}
 		}
@@ -505,7 +695,8 @@ class Get {
 		$usage      = [];
 
 		foreach ( is_array( $categories ) ? $categories : [] as $key => $category ) {
-			$id = is_array( $category ) && ! empty( $category['id'] ) ? (string) $category['id'] : (string) $key;
+			$id = is_array( $category ) ? Sanitize::scalar( $category['id'] ?? '' ) : '';
+			$id = $id !== '' ? $id : (string) $key;
 			if ( $id !== '' ) {
 				$usage[ $id ] = [
 					'cookies'  => 0,
@@ -531,7 +722,10 @@ class Get {
 		}
 
 		// Scan-detected resources, after "Do not block" and after recategorization.
-		$resources = self::option( SURECOOKIE_SCANNED_RESOURCES_OPTION, [], 'array' );
+		// The display set, not the raw option: a resource the blocker matched but
+		// no scan saw is the only usage evidence its category has, so reading raw
+		// can hide a category that is still parking something (#1157).
+		$resources = self::scanned_resources_for_display();
 		foreach ( [
 			'scripts' => 'script',
 			'iframes' => 'iframe',
@@ -552,7 +746,7 @@ class Get {
 		// options registry, so Settings::get() returns null rather than [].
 		$rules = Settings::get( 'custom_blocked_scripts' );
 		foreach ( is_array( $rules ) ? $rules : [] as $rule ) {
-			$category_id = is_array( $rule ) ? sanitize_key( (string) ( $rule['category'] ?? '' ) ) : '';
+			$category_id = is_array( $rule ) ? sanitize_key( Sanitize::scalar( $rule['category'] ?? '' ) ) : '';
 			$category_id = $category_id !== '' ? $category_id : 'uncategorized';
 			if ( isset( $usage[ $category_id ] ) ) {
 				++$usage[ $category_id ]['scripts'];
@@ -564,7 +758,7 @@ class Get {
 		// are the admin saying "not on this site" and are ignored.
 		$registry = self::option( SURECOOKIE_INSTALLED_SERVICES_OPTION, [], 'array' );
 		foreach ( is_array( $registry['installed'] ?? null ) ? $registry['installed'] : [] as $entry ) {
-			$category_id = is_array( $entry ) ? sanitize_key( (string) ( $entry['category'] ?? '' ) ) : '';
+			$category_id = is_array( $entry ) ? sanitize_key( Sanitize::scalar( $entry['category'] ?? '' ) ) : '';
 			$category_id = $category_id !== '' ? $category_id : 'uncategorized';
 			if ( isset( $usage[ $category_id ] ) ) {
 				++$usage[ $category_id ]['services'];
@@ -574,6 +768,121 @@ class Get {
 		self::$category_usage_memo = $usage;
 
 		return $usage;
+	}
+
+	/**
+	 * Per-category disclosure for the consent UI: who receives the data when the
+	 * visitor allows a category, and which third countries it may reach (#1244).
+	 *
+	 * A sibling of category_usage_map(), not an extension of it: that one counts
+	 * and its {cookies,scripts,services} shape has other consumers. Both walk the
+	 * same per-site evidence and both file a resource under the category that
+	 * really gates it, so a recipient is never named under a toggle that would
+	 * not release it.
+	 *
+	 * Names come from the catalog by slug, never from a stored row's `provider`:
+	 * that field is the cookie's issuer ("Google") while consent is given to a
+	 * service ("Google Analytics"). A resource no catalog entry matches falls
+	 * back to its scanned vendor and then to its host, which is still honest.
+	 *
+	 * Third countries are derived here from ISO codes rather than read as prose,
+	 * so the EEA test and the visitor-facing sentence stay ours and a catalog
+	 * edit can never author either. A category with nothing to disclose is
+	 * omitted entirely.
+	 *
+	 * @since 1.7.0
+	 * @return array<string, array{recipients: array<int, string>, transfers: array<int, string>}>
+	 */
+	public static function category_disclosure(): array {
+		$catalog   = self::blocking_catalog_entries();
+		$buckets   = [];
+		$row_slugs = [];
+
+		// Scan-detected and blocker-matched resources, after "Do not block" and
+		// after recategorization - the same display set category_usage_map()
+		// reads, and for the same reason (#1157).
+		$resources = self::scanned_resources_for_display();
+
+		foreach ( [
+			'scripts' => 'script',
+			'iframes' => 'iframe',
+		] as $bucket => $kind ) {
+			foreach ( is_array( $resources[ $bucket ] ?? null ) ? $resources[ $bucket ] : [] as $resource ) {
+				$domain = is_array( $resource ) ? trim( Sanitize::scalar( $resource['domain'] ?? '' ) ) : '';
+
+				if ( $domain === '' ) {
+					continue;
+				}
+
+				$slug               = Sanitize::scalar( $resource['service_slug'] ?? '' );
+				$row_slugs[ $slug ] = true;
+
+				if ( Resource_Categories::is_excluded_domain( $domain, $kind ) ) {
+					continue;
+				}
+
+				$entry = is_array( $catalog[ $slug ] ?? null ) ? $catalog[ $slug ] : [];
+				$label = trim( (string) ( $entry['label'] ?? '' ) );
+				$label = $label !== '' ? $label : trim( Sanitize::scalar( $resource['vendor'] ?? '' ) );
+
+				self::disclose(
+					$buckets,
+					Resource_Categories::gated_category( $domain, Sanitize::scalar( $resource['category'] ?? 'uncategorized' ), $kind ),
+					$label !== '' ? $label : $domain,
+					$entry['transfer_countries'] ?? []
+				);
+			}
+		}
+
+		// Services that declared a cookie. A service can be present with no
+		// resource row at all - an admin can install it by hand - so the rows
+		// are the only evidence its recipient exists.
+		foreach ( self::declared_cookie_slugs() as $category_id => $slugs ) {
+			foreach ( $slugs as $slug ) {
+				$entry = is_array( $catalog[ $slug ] ?? null ) ? $catalog[ $slug ] : [];
+
+				self::disclose( $buckets, $category_id, (string) ( $entry['label'] ?? '' ), $entry['transfer_countries'] ?? [] );
+			}
+		}
+
+		// Installed services with no resource row: a service may declare no cookies,
+		// so the registry is the only place it shows. A row wins, as it carries the
+		// admin's recategorization and "Do not block" that the registry never sees.
+		$registry = self::option( SURECOOKIE_INSTALLED_SERVICES_OPTION, [], 'array' );
+
+		foreach ( is_array( $registry['installed'] ?? null ) ? $registry['installed'] : [] as $slug => $service ) {
+			if ( ! is_array( $service ) || isset( $row_slugs[ (string) $slug ] ) ) {
+				continue;
+			}
+
+			$entry    = is_array( $catalog[ (string) $slug ] ?? null ) ? $catalog[ (string) $slug ] : [];
+			$category = sanitize_key( Sanitize::scalar( $service['category'] ?? '' ) );
+
+			// Same fallback category_usage_map() counts it under.
+			self::disclose(
+				$buckets,
+				$category !== '' ? $category : 'uncategorized',
+				(string) ( $entry['label'] ?? Sanitize::scalar( $service['label'] ?? '' ) ),
+				$entry['transfer_countries'] ?? []
+			);
+		}
+
+		$disclosure = [];
+
+		foreach ( $buckets as $category_id => $bucket ) {
+			$recipients = array_keys( $bucket['recipients'] );
+			$transfers  = Countries::third_country_names( array_keys( $bucket['transfers'] ) );
+
+			natcasesort( $recipients );
+			sort( $transfers );
+
+			$disclosure[ $category_id ] = [
+				'recipients' => array_values( $recipients ),
+				'transfers'  => $transfers,
+			];
+		}
+
+		return $disclosure;
 	}
 
 	/**
@@ -608,7 +917,8 @@ class Get {
 		$categories = Settings::get( 'cookie_categories' );
 		foreach ( is_array( $categories ) ? $categories : [] as $key => $category ) {
 			if ( is_array( $category ) && ! empty( $category['required'] ) ) {
-				$in_use[] = ! empty( $category['id'] ) ? (string) $category['id'] : (string) $key;
+				$id       = Sanitize::scalar( $category['id'] ?? '' );
+				$in_use[] = $id !== '' ? $id : (string) $key;
 			}
 		}
 
@@ -642,6 +952,34 @@ class Get {
 	 */
 	public static function clear_category_usage_cache(): void {
 		self::$category_usage_memo = null;
+	}
+
+	/**
+	 * The frontend's only declaration of the banner font family.
+	 *
+	 * Nothing in the stylesheet names the bundled family, so an optimiser that
+	 * moves or injects `style.css` cannot decide the font by source order (#1638).
+	 * Always emits: `style.css` resets the banner root with `all: initial`, so this
+	 * is the only thing giving the banner a font, and the `!important` is what
+	 * beats that reset at equal specificity. Keep the bare `.surecookie-styles`
+	 * arm - every blocked-embed placeholder carries that class, outside both roots.
+	 * The `#surecookie-admin-root` arms stay out: wp-admin has no theme font and
+	 * takes the bundled family from `src/shared/_base.scss`.
+	 * Guarded by BannerFontCssTest.
+	 *
+	 * @since 1.9.0
+	 * @return string
+	 */
+	public static function banner_font_css(): string {
+		$family = empty( Settings::get( 'use_site_fonts' ) ) ? '"SureCookie Figtree", sans-serif' : 'inherit';
+
+		return ".surecookie-styles,\n"
+			. ".surecookie-styles *,\n"
+			. "#surecookie-public-root,\n"
+			. "#surecookie-preferences-root,\n"
+			. ":is(#surecookie-public-root, #surecookie-preferences-root) * {\n"
+			. "\tfont-family: {$family} !important;\n"
+			. '}';
 	}
 
 	/**
@@ -684,12 +1022,20 @@ class Get {
 		// secondary never visually collapses accept and decline together.
 		$secondary_fallback = $palette_data['textColor'] ?? '#374151';
 
+		$primary_background   = $palette_data['acceptButton'] ?? '#1463FF';
+		$secondary_background = $palette_data['declineButton'] ?? $secondary_fallback;
+
 		$css_variables = [
-			'--surecookie-banner-primary-color'       => $palette_data['acceptButton'] ?? '#1463FF',
-			'--surecookie-banner-primary-hover-color' => $palette_data['acceptButtonHover'] ?? '#3B82F6',
-			'--surecookie-banner-secondary-color'     => $palette_data['declineButton'] ?? $secondary_fallback,
-			'--surecookie-banner-text-color'          => $palette_data['textColor'] ?? '#374151',
-			'--surecookie-banner-background-color'    => $palette_data['bgColor'] ?? '#FFFFFF',
+			'--surecookie-banner-primary-color'        => $primary_background,
+			'--surecookie-banner-primary-hover-color'  => $palette_data['acceptButtonHover'] ?? '#3B82F6',
+			'--surecookie-banner-secondary-color'      => $secondary_background,
+			'--surecookie-banner-text-color'           => $palette_data['textColor'] ?? '#374151',
+			'--surecookie-banner-background-color'     => $palette_data['bgColor'] ?? '#FFFFFF',
+			// Computed, not stored: filled-button labels take whichever of
+			// white/near-black actually contrasts their background, so the
+			// dark palettes and any Pro custom color stay readable (#1063).
+			'--surecookie-banner-primary-text-color'   => self::button_label_color( (string) $primary_background ),
+			'--surecookie-banner-secondary-text-color' => self::button_label_color( (string) $secondary_background ),
 		];
 
 		$css_output = ':root {';
@@ -725,25 +1071,15 @@ class Get {
 	 * @return array<string, string>
 	 */
 	public static function blocking_service_labels(): array {
-		$catalog = apply_filters( 'surecookie_known_scripts', [] );
-		if ( ! is_array( $catalog ) ) {
-			return [];
-		}
-
 		$labels = [];
 
-		foreach ( $catalog as $services ) {
-			if ( ! is_array( $services ) ) {
-				continue;
-			}
-
-			foreach ( $services as $key => $service ) {
-				$label = is_array( $service ) ? (string) ( $service['label'] ?? '' ) : '';
-				// Only worth sending when it differs from the key the element
-				// already carries; the frontend falls back to that key.
-				if ( $label !== '' && $label !== (string) $key ) {
-					$labels[ (string) $key ] = $label;
-				}
+		foreach ( self::blocking_catalog_entries() as $slug => $service ) {
+			$label = Sanitize::scalar( $service['label'] ?? '' );
+			// Only worth sending when it differs from the key the element
+			// already carries; the frontend falls back to that key. A Unicode
+			// blank survives `!== ''` and would name the service as a gap (#1429).
+			if ( ! Sanitize::is_blank( $label ) && $label !== $slug ) {
+				$labels[ $slug ] = $label;
 			}
 		}
 
@@ -759,7 +1095,7 @@ class Get {
 	 * or light-on-light. Emitting literal hex inline avoids any CSS-var mismatch.
 	 *
 	 * @since 1.4.0
-	 * @return array{background: string, text: string, primary: string}
+	 * @return array{background: string, text: string, primary: string, primary_text: string}
 	 */
 	public static function banner_display_colors(): array {
 		$palette_codes = self::color_palette_codes();
@@ -787,9 +1123,12 @@ class Get {
 		}
 
 		return [
-			'background' => $background,
-			'text'       => self::readable_text_color( $background ),
-			'primary'    => $primary,
+			'background'   => $background,
+			'text'         => self::readable_text_color( $background ),
+			'primary'      => $primary,
+			// Both placeholder builders, PHP and JS, read this rather than each
+			// deciding for themselves - the JS one had white hardcoded (#1063).
+			'primary_text' => self::button_label_color( $primary ),
 		];
 	}
 
@@ -856,11 +1195,175 @@ class Get {
 	 * @return string $cookie_policy_style_file CSS file name depending on RTL or LTR.
 	 */
 	public static function cookie_policy_style_css() {
-		$cookie_policy_style_file = 'cookie-policy.css';
-		if ( Get::is_rtl() && file_exists( SURECOOKIE_DIR . 'assets/css/cookie-policy-rtl.css' ) ) {
-			$cookie_policy_style_file = 'cookie-policy-rtl.css';
+		// Not cookie-policy.css: that exact path is a rule in Fanboy's Cookie
+		// Monster, so cookie-notice blocklists 204'd it and the tables lost every style.
+		$cookie_policy_style_file = 'policy-tables.css';
+		if ( Get::is_rtl() && file_exists( SURECOOKIE_DIR . 'assets/css/policy-tables-rtl.css' ) ) {
+			$cookie_policy_style_file = 'policy-tables-rtl.css';
 		}
 		return $cookie_policy_style_file;
+	}
+
+	/**
+	 * Get privacy-policy style.
+	 *
+	 * @since 1.5.0
+	 * @return string CSS file name depending on RTL or LTR.
+	 */
+	public static function privacy_policy_style_css() {
+		$privacy_policy_style_file = 'privacy-policy.css';
+		if ( Get::is_rtl() && file_exists( SURECOOKIE_DIR . 'assets/css/privacy-policy-rtl.css' ) ) {
+			$privacy_policy_style_file = 'privacy-policy-rtl.css';
+		}
+		return $privacy_policy_style_file;
+	}
+
+	/**
+	 * Get the SureCookie-managed policy page for a setting, drafts included.
+	 *
+	 * Deliberately reports `status` instead of gating on `publish` the way
+	 * cookie_policy_page_details() does: the privacy policy is generated as a
+	 * draft on purpose, so a publish-only helper would report the page we just
+	 * created as missing. Callers that need a public link check the status.
+	 *
+	 * `status` is an empty string when the setting points at nothing, and
+	 * 'trash' when the page was thrown away, which is what the screens use to
+	 * offer a replacement.
+	 *
+	 * @since 1.5.0
+	 * @param string $setting_key Setting holding the page ID.
+	 * @return array{id: int, url: string, title: string, status: string, edit_url: string}
+	 */
+	public static function managed_policy_page_details( string $setting_key ): array {
+		$data = [
+			'id'       => 0,
+			'url'      => '',
+			'title'    => '',
+			'status'   => '',
+			'edit_url' => '',
+		];
+
+		return self::policy_page_details( absint( Settings::get( $setting_key ) ) );
+	}
+
+	/**
+	 * The site's privacy policy page (URL and title), published pages only.
+	 *
+	 * WordPress's own `wp_page_for_privacy_policy` is asked first, because that
+	 * is the site's declared privacy policy: the page core links from the login
+	 * screen and themes link from the footer. `privacy_policy_page_id` is a
+	 * different thing - the page SureCookie GENERATED - and the two are
+	 * deliberately separate, which is why promoting one to the other is its own
+	 * admin action. Reading ours alone left every site that wrote its own policy
+	 * with no privacy link in the consent modal at all, which is the one link
+	 * CCPA requires in a notice at collection.
+	 *
+	 * Ours is the fallback rather than the ceiling, so a site that generated a
+	 * policy and never promoted it still links the only one it has. Each
+	 * candidate must be published, so a draft falls through instead of blocking.
+	 *
+	 * Shaped like cookie_policy_page_details() so token and shortcode callers
+	 * can treat the policy pages the same way.
+	 *
+	 * @since 1.5.0
+	 * @return array<string, string> Associative array with 'url' and 'title' keys.
+	 */
+	public static function privacy_policy_page_details(): array {
+		$candidates = [
+			absint( get_option( 'wp_page_for_privacy_policy' ) ),
+			absint( Settings::get( 'privacy_policy_page_id' ) ),
+		];
+
+		foreach ( array_filter( array_unique( $candidates ) ) as $page_id ) {
+			$page = self::policy_page_details( $page_id );
+
+			if ( $page['status'] === 'publish' && $page['url'] !== '' ) {
+				return [
+					'url'   => $page['url'],
+					'title' => $page['title'],
+				];
+			}
+		}
+
+		return [
+			'url'   => '',
+			'title' => '',
+		];
+	}
+
+	/**
+	 * Get legal notice (imprint / Impressum) page details, published pages only.
+	 *
+	 * @since 1.7.0
+	 * @return array<string, string> Associative array with 'url' and 'title' keys.
+	 */
+	public static function legal_notice_page_details(): array {
+		$page = self::managed_policy_page_details( 'legal_notice_page_id' );
+
+		if ( $page['status'] !== 'publish' || $page['url'] === '' ) {
+			return [
+				'url'   => '',
+				'title' => '',
+			];
+		}
+
+		return [
+			'url'   => $page['url'],
+			'title' => $page['title'],
+		];
+	}
+
+	/**
+	 * The legal pages the consent UI links to, in disclosure order.
+	 *
+	 * Rendered as first-class links in the preferences-modal footer rather than
+	 * left to the `{cookie_policy_link}` token: with the overlay on, every node
+	 * outside the plugin's own roots is made `inert`, so a theme-footer imprint
+	 * or privacy link is unreachable by mouse, keyboard and screen reader for as
+	 * long as the prompt is up (#1244).
+	 *
+	 * Order and visibility come from `policy_links_order`, where presence is
+	 * visibility, exactly as `button_order` works for the banner buttons. Each
+	 * entry carries a stable `id` so the modal can suppress the duplicate when
+	 * the admin has already placed that page's token in their own copy. Unset,
+	 * unpublished and off-host pages resolve to an empty url and are dropped
+	 * here, so a caller never has to re-check.
+	 *
+	 * @since 1.7.0
+	 * @return array<int, array{id: string, url: string, title: string}>
+	 */
+	public static function consent_policy_links(): array {
+		$order = Settings::normalize_policy_links_order( Settings::get( 'policy_links_order' ) );
+		$links = [];
+
+		// Resolved per visible id rather than all three up front: this runs on
+		// every anonymous page load, and a hidden link is a get_post() nobody reads.
+		foreach ( $order === '' ? [] : explode( ',', $order ) as $id ) {
+			if ( $id === 'cookie_policy' ) {
+				$page     = self::cookie_policy_page_details();
+				$fallback = __( 'Cookie Policy', 'surecookie' );
+			} elseif ( $id === 'privacy_policy' ) {
+				$page     = self::privacy_policy_page_details();
+				$fallback = __( 'Privacy Policy', 'surecookie' );
+			} else {
+				$page     = self::legal_notice_page_details();
+				$fallback = __( 'Legal Notice', 'surecookie' );
+			}
+
+			if ( ( $page['url'] ?? '' ) === '' ) {
+				continue;
+			}
+
+			// Decoded because WordPress decodes only top-level localized scalars, and
+			// React prints these as text: `&#038;` would show, and cut a query string.
+			$links[] = [
+				'id'    => $id,
+				'url'   => html_entity_decode( $page['url'], ENT_QUOTES, 'UTF-8' ),
+				'title' => html_entity_decode( $page['title'] !== '' ? $page['title'] : $fallback, ENT_QUOTES, 'UTF-8' ),
+			];
+		}
+
+		return $links;
 	}
 
 	/**
@@ -896,6 +1399,249 @@ class Get {
 		}
 
 		return $data;
+	}
+
+	/**
+	 * Button label color (white or near-black), whichever has the higher WCAG
+	 * contrast against the button background.
+	 *
+	 * A brightness threshold is not enough here (issue #1063): mid-tone
+	 * buttons like dark-blue's #0285FF read as "dark", yet white text on them
+	 * only reaches 3.6:1 while near-black reaches 4.9:1. Comparing the two
+	 * actual contrast ratios always picks the side that can pass. White for
+	 * unparseable input, matching the stylesheet's previous hardcoded label.
+	 *
+	 * @since 1.5.0
+	 * @param string $background Button background color.
+	 * @return string '#111827' or '#ffffff'.
+	 */
+	public static function button_label_color( string $background ): string {
+		$luminance = self::relative_luminance( $background );
+
+		if ( $luminance === null ) {
+			return '#ffffff';
+		}
+
+		$dark_luminance = (float) self::relative_luminance( '#111827' );
+
+		$against_white = 1.05 / ( $luminance + 0.05 );
+		$against_dark  = ( $luminance + 0.05 ) / ( $dark_luminance + 0.05 );
+
+		return $against_white >= $against_dark ? '#ffffff' : '#111827';
+	}
+
+	/**
+	 * WCAG contrast ratio between two colors, or null when either is unparseable.
+	 *
+	 * @since 1.8.0
+	 * @param string $first  Color value.
+	 * @param string $second Color value.
+	 * @return float|null Ratio from 1 to 21.
+	 */
+	public static function contrast_ratio( string $first, string $second ): ?float {
+		$a = self::relative_luminance( $first );
+		$b = self::relative_luminance( $second );
+
+		if ( $a === null || $b === null ) {
+			return null;
+		}
+
+		return ( max( $a, $b ) + 0.05 ) / ( min( $a, $b ) + 0.05 );
+	}
+
+	/**
+	 * Record one recipient, and its transfer countries, against a category.
+	 *
+	 * @since 1.7.0
+	 * @param array<string, array<string, array<string, bool>>> $buckets   Accumulator.
+	 * @param string                                            $category  Category id.
+	 * @param string                                            $label     Recipient name.
+	 * @param mixed                                             $countries ISO 3166-1 alpha-2 codes.
+	 * @return void
+	 */
+	private static function disclose( array &$buckets, string $category, string $label, $countries ): void {
+		$category = sanitize_key( $category );
+		$label    = trim( $label );
+
+		if ( $category === '' || $label === '' ) {
+			return;
+		}
+
+		$buckets[ $category ]['recipients'][ $label ] = true;
+		$buckets[ $category ]['transfers']            = $buckets[ $category ]['transfers'] ?? [];
+
+		foreach ( is_array( $countries ) ? $countries : [] as $code ) {
+			if ( is_string( $code ) && $code !== '' ) {
+				$buckets[ $category ]['transfers'][ $code ] = true;
+			}
+		}
+	}
+
+	/**
+	 * Catalog slugs that published a cookie row, keyed by the row's category.
+	 *
+	 * Asked of what visitors are actually shown rather than of the installed
+	 * registry, for the reason Recognised_Services documents: the two diverge
+	 * whenever a service was removed after a scan had already stored its rows.
+	 *
+	 * Reads the UNSHADOWED set and re-files, because a custom row replaces how a
+	 * cookie is presented, never the fact that its service receives data. Reading
+	 * the shadowed set instead dropped the recipient and its transfer countries
+	 * from the preferences window as soon as an admin edited that cookie, even
+	 * without recategorizing it (#1608).
+	 *
+	 * @since 1.7.0
+	 * @return array<string, array<int, string>>
+	 */
+	public static function declared_cookie_slugs(): array {
+		$slugs            = [];
+		[ $keys, $names ] = self::custom_shadow_index();
+
+		foreach ( self::scanned_cookies_filtered() as $category_id => $rows ) {
+			foreach ( is_array( $rows ) ? $rows : [] as $row ) {
+				// 'declared:{slug}:{name}', the contract reconciliation matches on.
+				$parts = is_array( $row ) ? explode( ':', Sanitize::scalar( $row['signature_id'] ?? '' ), 3 ) : [];
+
+				if ( count( $parts ) === 3 && $parts[0] === 'declared' && $parts[1] !== '' ) {
+					// The custom row's category wins: it is where this cookie now sits,
+					// so it is the toggle that really governs the service.
+					$effective                        = self::shadow_category( $row, $keys, $names ) ?? (string) $category_id;
+					$slugs[ $effective ][ $parts[1] ] = true;
+				}
+			}
+		}
+
+		// Installing a service writes its cookies to `custom_cookies` instead,
+		// tagged with the slug, so those rows are declared too.
+		foreach ( (array) Settings::get( 'custom_cookies' ) as $row ) {
+			$slug     = is_array( $row ) ? Sanitize::scalar( $row['service_slug'] ?? '' ) : '';
+			$category = is_array( $row ) ? Sanitize::scalar( $row['category'] ?? '' ) : '';
+
+			if ( $slug !== '' && $category !== '' ) {
+				$slugs[ $category ][ $slug ] = true;
+			}
+		}
+
+		return array_map( 'array_keys', $slugs );
+	}
+
+	/**
+	 * The blocking catalog flattened to slug => entry, categories collapsed.
+	 *
+	 * Read through `surecookie_known_scripts` rather than the catalog itself so
+	 * every contributor the blocker matches against is included, and so this
+	 * file does not have to reach into the services module.
+	 *
+	 * @since 1.7.0
+	 * @return array<string, array<string, mixed>>
+	 */
+	private static function blocking_catalog_entries(): array {
+		$catalog = apply_filters( 'surecookie_known_scripts', [] );
+		$entries = [];
+
+		foreach ( is_array( $catalog ) ? $catalog : [] as $services ) {
+			foreach ( is_array( $services ) ? $services : [] as $slug => $service ) {
+				if ( is_array( $service ) ) {
+					$entries[ (string) $slug ] = $service;
+				}
+			}
+		}
+
+		return $entries;
+	}
+
+	/**
+	 * The same resolution from a raw page id, for a page WordPress owns rather
+	 * than one of ours.
+	 *
+	 * @since 1.7.0
+	 * @param int $page_id Post ID.
+	 * @return array{id: int, url: string, title: string, status: string, edit_url: string}
+	 */
+	private static function policy_page_details( int $page_id ): array {
+		$data = [
+			'id'       => 0,
+			'url'      => '',
+			'title'    => '',
+			'status'   => '',
+			'edit_url' => '',
+		];
+
+		$page_id = self::resolve_translated_policy_page_id( $page_id );
+
+		if ( $page_id <= 0 ) {
+			return $data;
+		}
+
+		$page = get_post( $page_id );
+
+		if ( ! $page instanceof \WP_Post ) {
+			return $data;
+		}
+
+		$data['id']       = $page->ID;
+		$data['status']   = $page->post_status;
+		$data['title']    = sanitize_text_field( get_the_title( $page ) );
+		$data['edit_url'] = (string) get_edit_post_link( $page->ID, 'raw' );
+
+		$permalink = get_permalink( $page );
+
+		if ( ! $permalink ) {
+			return $data;
+		}
+
+		$parsed_url = wp_parse_url( $permalink );
+		$home_url   = wp_parse_url( home_url() );
+
+		// Same-host guard, mirroring cookie_policy_page_details(): a permalink
+		// pointing off-site is never something we hand to a visitor.
+		if ( ! empty( $parsed_url['host'] ) && isset( $home_url['host'] ) && strtolower( $parsed_url['host'] ) === strtolower( $home_url['host'] ) ) {
+			$data['url'] = esc_url( $permalink );
+		}
+
+		return $data;
+	}
+
+	/**
+	 * WCAG 2.1 relative luminance of a CSS color.
+	 *
+	 * Accepts hex (3 or 6 digits) and rgb()/rgba() - Pro's custom palette may
+	 * store rgba. Alpha is ignored: the backdrop is unknowable, so the solid
+	 * channels are the best available estimate.
+	 *
+	 * @since 1.5.0
+	 * @param string $color Color value.
+	 * @return float|null Luminance 0..1, or null when unparseable.
+	 */
+	private static function relative_luminance( string $color ): ?float {
+		$color = trim( $color );
+		$rgb   = null;
+
+		if ( preg_match( '/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i', $color, $m ) ) {
+			$rgb = [ min( 255, (int) $m[1] ), min( 255, (int) $m[2] ), min( 255, (int) $m[3] ) ];
+		} else {
+			$hex = ltrim( $color, '#' );
+
+			if ( strlen( $hex ) === 3 ) {
+				$hex = $hex[0] . $hex[0] . $hex[1] . $hex[1] . $hex[2] . $hex[2];
+			}
+
+			if ( preg_match( '/^[0-9a-fA-F]{6}$/', $hex ) ) {
+				$rgb = [ (int) hexdec( substr( $hex, 0, 2 ) ), (int) hexdec( substr( $hex, 2, 2 ) ), (int) hexdec( substr( $hex, 4, 2 ) ) ];
+			}
+		}
+
+		if ( $rgb === null ) {
+			return null;
+		}
+
+		$channels = [];
+		foreach ( $rgb as $value ) {
+			$channel    = $value / 255;
+			$channels[] = $channel <= 0.03928 ? $channel / 12.92 : ( ( $channel + 0.055 ) / 1.055 ) ** 2.4;
+		}
+
+		return 0.2126 * $channels[0] + 0.7152 * $channels[1] + 0.0722 * $channels[2];
 	}
 
 	/**

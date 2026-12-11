@@ -93,12 +93,18 @@ class Settings_Metadata {
 				'description' => __( 'Dim the page behind the banner and block interaction until the visitor chooses.', 'surecookie' ),
 				'hazard'      => __( 'Forces a consent choice before the site can be used, which conflicts with the freely-given consent requirement in some regions. Confirm with the user before enabling.', 'surecookie' ),
 			],
+			'use_site_fonts'               => [
+				'description' => __( 'Render the banner, the preferences window and every blocked-embed placeholder in the theme\'s own font instead of the bundled one, and stop both bundled font files from being downloaded. The banner then inherits whatever the theme sets, including a decorative display face; Custom CSS still overrides it.', 'surecookie' ),
+			],
 			'banner_enabled'               => [
 				'description' => __( 'Master switch for the consent banner.', 'surecookie' ),
 				'hazard'      => __( 'Also disables script and iframe blocking, whatever blocking_enabled says, so turning it off lets trackers fire before consent.', 'surecookie' ),
 			],
 			'banner_logo'                  => [
 				'description' => __( 'Absolute URL of an image shown at the top of the banner. Empty string removes it.', 'surecookie' ),
+			],
+			'banner_logo_height'           => [
+				'description' => __( 'Rendered height of the banner logo in pixels, 16 to 120. The width follows the image\'s own proportions.', 'surecookie' ),
 			],
 			'message_heading'              => [
 				'description' => __( 'Plain-text headline above the banner message. HTML is stripped. Empty renders no heading.', 'surecookie' ),
@@ -161,8 +167,8 @@ class Settings_Metadata {
 
 			// Buttons.
 			'button_order'                 => [
-				'description' => __( 'Left-to-right order of the banner buttons, as a comma-separated list built from the tokens accept_all, accept (essential only), preferences and decline.', 'surecookie' ),
-				'hazard'      => __( 'Unrecognised tokens are dropped silently, so a value containing none of the four leaves the banner with no buttons at all.', 'surecookie' ),
+				'description' => __( 'Order of the banner buttons in reading order (mirrored on right-to-left pages), as a comma-separated list of the tokens accept_all, accept (essential only), preferences and decline. A token left out is hidden. Keep accept_all in the order and hide it with accept_all_enabled, which Geographic Targeting rules and the consent log also read.', 'surecookie' ),
+				'hazard'      => __( 'Preferences and at least one of accept or decline are always kept: a value without them has them appended, and unknown or repeated tokens are dropped. A value naming no known token is refused and the stored order kept.', 'surecookie' ),
 			],
 			'accept_btn_text'              => [
 				'description' => __( 'Label for the essential-only button. Empty falls back to the translated "Only Essential".', 'surecookie' ),
@@ -173,6 +179,9 @@ class Settings_Metadata {
 			],
 			'decline_btn_text'             => [
 				'description' => __( 'Label for the Decline button. Empty falls back to the translated "Decline".', 'surecookie' ),
+			],
+			'preferences_btn_text'         => [
+				'description' => __( 'Label for the Preferences button, which opens the category choices. Empty falls back to the translated "Preferences".', 'surecookie' ),
 			],
 
 			// Colours and styling.
@@ -238,8 +247,29 @@ class Settings_Metadata {
 
 			// Pages and menus.
 			'cookie_policy_page_id'        => [
-				'description' => __( 'Post ID of the cookie policy page linked from the banner. 0 means none is linked.', 'surecookie' ),
+				'description' => __( 'Post ID of the cookie policy page linked from the preferences modal. 0 means none is linked.', 'surecookie' ),
 				'hazard'      => __( 'Sanitized with absint, so a non-numeric or negative value becomes 0 and silently unlinks the policy page.', 'surecookie' ),
+			],
+			'privacy_policy_page_id'       => [
+				'description' => __( 'Post ID of the SureCookie-managed privacy policy page. 0 means none is linked.', 'surecookie' ),
+				'hazard'      => __( 'This is not WordPress\'s own wp_page_for_privacy_policy option. Writing it does not change the page WordPress links from the footer or the login screen, nor the one the consent modal links, which reads core\'s option first and falls back to this only when core has no published policy; use the "Use as WordPress Privacy Policy page" action to make them agree.', 'surecookie' ),
+			],
+			'policy_links_order'           => [
+				'description' => __( 'Which legal links the preferences modal shows and in what order, as a comma-separated list of the tokens cookie_policy, privacy_policy and legal_notice. A token left out is hidden. An empty string hides all three.', 'surecookie' ),
+				'hazard'      => __( 'Hiding a link does not unpublish its page, but with the banner overlay on the consent UI is the only place a visitor can reach it.', 'surecookie' ),
+			],
+			'legal_notice_page_id'         => [
+				'description' => __( 'Post ID of the legal notice / imprint (Impressum) page linked from the preferences modal. 0 means none is linked.', 'surecookie' ),
+				'hazard'      => __( 'Sanitized with absint, so a non-numeric or negative value becomes 0 and silently unlinks a page several jurisdictions require to stay reachable.', 'surecookie' ),
+			],
+			'privacy_jurisdictions'        => [
+				'description' => __( 'Privacy regimes whose sections appear in the generated privacy policy. Empty means none.', 'surecookie' ),
+				'enum'        => [ 'gdpr', 'uk_gdpr', 'cpra', 'dpdp', 'coppa' ],
+				'hazard'      => __( 'A legal declaration, not a display toggle. Enabling a regime the site is not subject to publishes commitments it may not be able to meet.', 'surecookie' ),
+			],
+			'organization_details'         => [
+				'description' => __( 'Controller identity shown as "Business Details": legal entity name, postal address lines, postal code, country, privacy contact email, grievance officer, transfer safeguard text and the CCPA sale/share declaration.', 'surecookie' ),
+				'hazard'      => __( 'Stored as one nested value, so a partial write replaces every sibling field. Read, merge, then write. Clearing the entity name, address, country or contact email blocks publishing the generated policy and escalates the in-product notice on an already published one.', 'surecookie' ),
 			],
 			'reconsent_menu_id'            => [
 				'description' => __( 'Term ID of the nav menu that receives the virtual "Cookie Preferences" item, as a numeric string. Empty string injects nothing.', 'surecookie' ),

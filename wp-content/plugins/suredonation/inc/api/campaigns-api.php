@@ -51,7 +51,7 @@ class Campaigns_API {
 							'sanitize_callback' => 'sanitize_text_field',
 						],
 						'description'     => [
-							'sanitize_callback' => 'wp_kses_post',
+							'sanitize_callback' => [ Helper::class, 'kses_post_svg_safe' ],
 						],
 						'goal_type'       => [
 							'default'           => 'raised_amount',
@@ -149,7 +149,7 @@ class Campaigns_API {
 							'sanitize_callback' => 'sanitize_text_field',
 						],
 						'description'     => [
-							'sanitize_callback' => 'wp_kses_post',
+							'sanitize_callback' => [ Helper::class, 'kses_post_svg_safe' ],
 						],
 						'goal_type'       => [
 							'enum'              => [ 'raised_amount', 'donation_count' ],
@@ -497,12 +497,16 @@ class Campaigns_API {
 		$template_id     = (string) $request->get_param( 'template_id' );
 
 		// Build the insert args. The description is stored as the excerpt so
-		// post_content stays reserved for the campaign page layout.
-		$insert_args = [
+		// post_content stays reserved for the campaign page layout. A bundled
+		// template ships example content, so its campaign starts as a draft the
+		// user publishes after making it their own; Campaign_Cpt::is_seedable()
+		// still seeds its form and page now. `general` is the scratch path.
+		$from_template = '' !== $template_id && Campaign_Templates::GENERAL !== $template_id;
+		$insert_args   = [
 			'post_type'    => SUREDONATION_POST_TYPE,
 			'post_title'   => $title,
 			'post_excerpt' => $description,
-			'post_status'  => 'publish',
+			'post_status'  => $from_template ? 'draft' : 'publish',
 			'post_author'  => get_current_user_id(),
 		];
 
@@ -625,6 +629,16 @@ class Campaigns_API {
 					'update_failed',
 					__( 'Failed to update campaign.', 'suredonation' ),
 					[ 'status' => 500 ]
+				);
+			}
+
+			// The description was copied into the page when it was seeded; carry
+			// the edit through while that paragraph is still untouched.
+			if ( isset( $post_data['post_excerpt'] ) ) {
+				\SureDonation\Inc\Campaigns\Campaign_Page::sync_description_paragraph(
+					(int) $campaign->ID,
+					$campaign->post_excerpt,
+					Helper::get_string_value( get_post_field( 'post_excerpt', (int) $campaign->ID ) )
 				);
 			}
 		}
@@ -931,7 +945,7 @@ class Campaigns_API {
 
 		// Sanitize email body (allow HTML).
 		if ( isset( $settings['email_body'] ) ) {
-			$sanitized['email_body'] = wp_kses_post( Helper::get_string_value( $settings['email_body'] ) );
+			$sanitized['email_body'] = Helper::kses_post_svg_safe( Helper::get_string_value( $settings['email_body'] ) );
 		}
 
 		return $sanitized;
@@ -1041,6 +1055,7 @@ class Campaigns_API {
 			'title'              => $post->post_title,
 			'description'        => $post->post_excerpt,
 			'status'             => $stats['campaign_status'],
+			'post_status'        => $post->post_status,
 			'goal_type'          => $meta['goal_type'],
 			'goal'               => $stats['goal_amount'],
 			'raised'             => $stats['total_raised'],
@@ -1056,6 +1071,12 @@ class Campaigns_API {
 			'author'             => get_the_author_meta( 'display_name', (int) $post->post_author ),
 			'has_page'           => \SureDonation\Inc\Campaigns\Campaign_Page::has_page( $post->ID ),
 			'permalink'          => 'publish' === $post->post_status ? get_permalink( $post->ID ) : null,
+			// An unpublished campaign (a template campaign starts as a draft) has
+			// no public URL yet, but its owner still needs to see the page.
+			'preview_link'       => 'publish' !== $post->post_status ? get_preview_post_link( $post ) : null,
+			// True while the page still shows a bundled template's example text;
+			// the hub warns, and asks before publishing, until it is replaced.
+			'has_example_copy'   => \SureDonation\Inc\Campaigns\Campaign_Page::has_example_content( $post->ID ),
 			'edit_link'          => admin_url( 'post.php?post=' . $post->ID . '&action=edit' ),
 			'featured_image'     => (int) get_post_thumbnail_id( $post->ID ),
 			'featured_image_url' => $thumbnail_url ? $thumbnail_url : '',

@@ -633,9 +633,20 @@ class RankMath extends BaseImporter {
 	 * @return void
 	 */
 	private function update_archive_settings( array $archive_settings ): void {
+		// These settings mean the same thing in both plugins ("on" means noindex), so the value is kept as it is.
+		// The other archive settings are "disable" switches in Rank Math, so their value is reversed.
+		$same_meaning_keys = [ 'noindex_paginated_pages' ];
+
 		foreach ( $archive_settings as $rankmath_key => $surerank_key ) {
 			if ( isset( $this->source_settings[ $rankmath_key ] ) && ! empty( $this->source_settings[ $rankmath_key ] ) ) {
-				$this->surerank_settings[ $surerank_key ] = 'on' === $this->source_settings[ $rankmath_key ] ? 0 : 1;
+				$is_on = 'on' === $this->source_settings[ $rankmath_key ];
+
+				if ( in_array( $surerank_key, $same_meaning_keys, true ) ) {
+					$this->surerank_settings[ $surerank_key ] = $is_on ? 1 : 0;
+					continue;
+				}
+
+				$this->surerank_settings[ $surerank_key ] = $is_on ? 0 : 1;
 			}
 		}
 	}

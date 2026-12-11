@@ -17,7 +17,9 @@
 
 namespace SureCookie\Inc\Modules\ScriptBlocking;
 
+use SureCookie\Inc\Functions\Sanitize;
 use SureCookie\Inc\Functions\Settings;
+use SureCookie\Inc\Modules\Services\Pattern_Kinds;
 use SureCookie\Inc\Modules\Services\Services_Source;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -45,11 +47,32 @@ final class Resource_Categories {
 	private static ?array $overrides = null;
 
 	/**
+	 * Cached admin-authored path rules ([ [ kind, pattern ] ]).
+	 *
+	 * @var array<int, array{0: string, 1: string}>|null
+	 */
+	private static ?array $custom_paths = null;
+
+	/**
 	 * Cached catalog pattern index ([ kind => [ pattern => category ] ]).
 	 *
 	 * @var array<string, array<string, string>>|null
 	 */
 	private static ?array $catalog_categories = null;
+
+	/**
+	 * Cached pattern => [ catalog bucket => true ] index.
+	 *
+	 * @var array<string, array<string, bool>>|null
+	 */
+	private static ?array $catalog_buckets = null;
+
+	/**
+	 * Cached catalog service => category index.
+	 *
+	 * @var array<string, string>|null
+	 */
+	private static ?array $service_categories = null;
 
 	/**
 	 * Split a scoped key into [ kind, domain ].
@@ -105,7 +128,7 @@ final class Resource_Categories {
 		}
 
 		foreach ( self::excluded_entries() as $entry ) {
-			[ $entry_kind, $entry_domain ] = self::parse_scoped_key( (string) $entry );
+			[ $entry_kind, $entry_domain ] = self::parse_scoped_key( Sanitize::scalar( $entry ) );
 			if ( $entry_domain === '' || ( $entry_kind !== 'any' && $entry_kind !== $kind ) ) {
 				continue;
 			}
@@ -135,7 +158,7 @@ final class Resource_Categories {
 		}
 
 		foreach ( self::excluded_entries() as $entry ) {
-			[ $entry_kind, $domain ] = self::parse_scoped_key( (string) $entry );
+			[ $entry_kind, $domain ] = self::parse_scoped_key( Sanitize::scalar( $entry ) );
 			if ( $domain === '' || ( $entry_kind !== 'any' && $entry_kind !== $kind ) ) {
 				continue;
 			}
@@ -150,7 +173,7 @@ final class Resource_Categories {
 	/**
 	 * Whether any candidate key matches an exclusion entry of the same kind.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @param array<int, string> $keys Candidate keys, most specific first.
 	 * @param string             $kind Resource kind ('script'|'iframe').
 	 * @return bool
@@ -166,71 +189,19 @@ final class Resource_Categories {
 	}
 
 	/**
-	 * Whether one stored entry matches a resource, on host boundaries.
+	 * Whether one stored entry matches a resource.
 	 *
-	 * A domain-shaped entry matches the host exactly or as a parent domain, so
-	 * `google.com` never matches `evilgoogle.com` or `google.com.attacker.test`.
-	 * Anything that is not domain-shaped - a keyword such as `fbq`, a path
-	 * fragment, a pasted URL - keeps the substring behaviour it was saved under,
-	 * and a dotted value may still name a file, so `analytics.js` keeps working.
+	 * The rules live in {@see Entry_Match}, which Pro's whitelist calls too, so
+	 * the two settings answer identically by construction rather than by a
+	 * docblock asking two copies to stay in step.
 	 *
-	 * Shared with Pro's whitelist so the two settings cannot drift apart.
-	 *
-	 * @since x.x.x
-	 * @param string $entry   Stored entry (exclusion or whitelist value).
+	 * @since 1.5.0
+	 * @param string $entry   Stored exclusion value.
 	 * @param string $subject Resource URL, or a bare blocking pattern.
 	 * @return bool
 	 */
 	public static function entry_matches( string $entry, string $subject ): bool {
-		$needle = strtolower( trim( $entry ) );
-		if ( $needle === '' || $subject === '' ) {
-			return false;
-		}
-
-		// Not domain-shaped, so it was never a host claim to begin with.
-		if ( strpbrk( $needle, '/?#' ) !== false || strpos( $needle, '.' ) === false ) {
-			return stripos( $subject, $needle ) !== false;
-		}
-
-		[ $host, $path ] = self::subject_parts( $subject );
-
-		if ( $host !== '' && ( $host === $needle || substr( $host, - ( strlen( $needle ) + 1 ) ) === '.' . $needle ) ) {
-			return true;
-		}
-
-		// Path but never the query: a dotted entry may name a file (`analytics.js`),
-		// while matching the query released `cdn.tracker.test/t.js?site=example.com`
-		// for an `example.com` entry - one party freed by another party's URL.
-		return $path !== '' && stripos( $path, $needle ) !== false;
-	}
-
-	/**
-	 * Split a resource into [ host, path ]. The query is dropped: it carries
-	 * other parties' URLs, which must never satisfy an entry.
-	 *
-	 * Callers hand us either a real src or a bare catalog pattern, so give a
-	 * scheme-less value one before parsing - without it wp_parse_url reads the
-	 * whole host as a path and the boundary check above can never fire.
-	 *
-	 * @since x.x.x
-	 * @param string $subject Resource URL, or a bare blocking pattern.
-	 * @return array{0: string, 1: string}
-	 */
-	private static function subject_parts( string $subject ): array {
-		$subject = trim( $subject );
-
-		if ( strpos( $subject, '//' ) === 0 ) {
-			$url = 'https:' . $subject;           // Protocol-relative.
-		} elseif ( strpos( $subject, '://' ) !== false || strpos( $subject, '/' ) === 0 ) {
-			$url = $subject;                      // Absolute URL, or root-relative with no host.
-		} else {
-			$url = 'https://' . $subject;         // Bare host, optionally with a path.
-		}
-
-		$parts = wp_parse_url( $url );
-		$parts = is_array( $parts ) ? $parts : [];
-		$host  = strtolower( (string) ( $parts['host'] ?? '' ) );
-		return [ $host, (string) ( $parts['path'] ?? '' ) ];
+		return Entry_Match::matches( $entry, $subject );
 	}
 
 	/**
@@ -249,8 +220,14 @@ final class Resource_Categories {
 		$stored          = Settings::get( 'resource_category_overrides' );
 		if ( is_array( $stored ) ) {
 			foreach ( $stored as $domain => $category ) {
-				$domain   = trim( (string) $domain );
-				$category = trim( (string) $category );
+				// Integer keys mean a list-shaped store; a dotless key still matches as
+				// a substring, so '0' would recategorize every URL containing a zero.
+				if ( ! is_string( $domain ) ) {
+					continue;
+				}
+
+				$domain   = trim( $domain );
+				$category = trim( Sanitize::scalar( $category ) );
 				if ( $domain !== '' && $category !== '' ) {
 					self::$overrides[ $domain ] = $category;
 				}
@@ -284,7 +261,11 @@ final class Resource_Categories {
 	 * Separate from resolve() so a caller can tell "no entry matched" from "an
 	 * entry matched and named the category we already had".
 	 *
-	 * @since x.x.x
+	 * Both sides are parsed by {@see Entry_Match}, never compared as raw strings: the
+	 * server pass asks about a resource URL and the guard builder about the bare
+	 * pattern it matched on, and a substring only matched the longer of the two (#1591).
+	 *
+	 * @since 1.5.0
 	 * @param string $key  Resource URL, or a bare domain.
 	 * @param string $kind Resource kind ('script'|'iframe').
 	 * @return string|null
@@ -294,21 +275,83 @@ final class Resource_Categories {
 			return null;
 		}
 
-		$legacy = null;
+		// An exact kind beats a legacy bare-domain key; within each the longest matching
+		// domain wins. A host-level entry yields to an admin-authored rule naming a path,
+		// the narrowest claim made about the resource and the one the table shows (#1583).
+		$ruled = null;
+		$best  = [];
 		foreach ( self::overrides() as $entry_key => $target ) {
 			[ $entry_kind, $domain ] = self::parse_scoped_key( (string) $entry_key );
-			if ( $domain === '' || stripos( $key, $domain ) === false ) {
+			$tier                    = $entry_kind === $kind ? 0 : ( $entry_kind === 'any' ? 1 : null );
+			if ( $tier === null || $domain === '' || ! Entry_Match::matches( $domain, $key ) ) {
 				continue;
 			}
-			if ( $entry_kind === $kind ) {
-				return $target; // Exact-kind override wins.
+			if ( strpos( $domain, '/' ) === false ) {
+				$ruled ??= self::claimed_by_custom_rule( $key, $kind );
+				if ( $ruled ) {
+					continue;
+				}
 			}
-			if ( $entry_kind === 'any' && $legacy === null ) {
-				$legacy = $target; // Legacy bare-domain key applies to any kind.
+			if ( strlen( $domain ) > ( $best[ $tier ][0] ?? -1 ) ) {
+				$best[ $tier ] = [ strlen( $domain ), $target ];
 			}
 		}
 
-		return $legacy;
+		return $best[0][1] ?? $best[1][1] ?? null;
+	}
+
+	/**
+	 * Whether an admin-authored rule naming a path claims this resource.
+	 *
+	 * @since 1.9.0
+	 * @param string $key  Resource URL, or a bare blocking pattern.
+	 * @param string $kind Resource kind ('script'|'iframe').
+	 * @return bool
+	 */
+	private static function claimed_by_custom_rule( string $key, string $kind ): bool {
+		foreach ( self::custom_path_rules() as [ $rule_kind, $pattern ] ) {
+			if ( ( $rule_kind === 'any' || $kind === 'any' || $rule_kind === $kind )
+				&& Entry_Match::matches( $pattern, $key ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Admin-authored blocking rules that name a path, as [ kind, pattern ].
+	 *
+	 * Read from the setting rather than through `surecookie_known_scripts`, because
+	 * the question is who authored the claim and the flattened catalog does not say.
+	 * A dotless keyword rule is left out: it is matched as a bare substring and
+	 * would shield far more than the admin named.
+	 *
+	 * @since 1.9.0
+	 * @return array<int, array{0: string, 1: string}>
+	 */
+	private static function custom_path_rules(): array {
+		if ( self::$custom_paths !== null ) {
+			return self::$custom_paths;
+		}
+
+		self::$custom_paths = [];
+		$stored             = Settings::get( 'custom_blocked_scripts' );
+		foreach ( is_array( $stored ) ? $stored : [] as $entry ) {
+			if ( ! is_array( $entry ) ) {
+				continue;
+			}
+
+			$value = strtolower( trim( Sanitize::scalar( $entry['value'] ?? '' ) ) );
+			if ( strpos( $value, '/' ) === false || Entry_Match::parts( $value )['path'] === '' ) {
+				continue;
+			}
+
+			$type                 = Sanitize::scalar( $entry['type'] ?? '' );
+			self::$custom_paths[] = [ in_array( $type, [ 'script', 'iframe' ], true ) ? $type : 'any', $value ];
+		}
+
+		return self::$custom_paths;
 	}
 
 	/**
@@ -317,7 +360,7 @@ final class Resource_Categories {
 	 * Ordered so a src-keyed override still beats the broader pattern that matched
 	 * it: `google.com/recaptcha` must win over a bare `google.com` rule.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @param array<int, string> $keys     Candidate keys, most specific first.
 	 * @param string             $category Category resolved from the pattern match.
 	 * @param string             $kind     Resource kind ('script'|'iframe').
@@ -361,7 +404,7 @@ final class Resource_Categories {
 	 * already had the saved override folded in would make an unsaved change
 	 * invisible, so the two halves stay separate.
 	 *
-	 * @since x.x.x
+	 * @since 1.5.0
 	 * @param string $domain Scan-detected resource domain.
 	 * @param string $stored Category recorded on the scan row.
 	 * @param string $kind   Resource kind ('script'|'iframe').
@@ -374,6 +417,30 @@ final class Resource_Categories {
 	}
 
 	/**
+	 * Every catalog pattern with its category, whatever its kind.
+	 *
+	 * @since 1.8.0
+	 * @return array<string, string>
+	 */
+	public static function catalog_patterns(): array {
+		return self::catalog_categories()['any'];
+	}
+
+	/**
+	 * The live catalog category of a service, or null when the catalog has no
+	 * such service.
+	 *
+	 * @since 1.8.0
+	 * @param string $slug Catalog service slug.
+	 * @return string|null
+	 */
+	public static function service_category( string $slug ): ?string {
+		self::catalog_categories();
+
+		return self::$service_categories[ $slug ] ?? null;
+	}
+
+	/**
 	 * Drop the per-request caches. Called after scan results are stored.
 	 *
 	 * @since 1.4.0
@@ -382,13 +449,35 @@ final class Resource_Categories {
 	public static function clear_cache(): void {
 		self::$excluded           = null;
 		self::$overrides          = null;
+		self::$custom_paths       = null;
 		self::$catalog_categories = null;
+		self::$catalog_buckets    = null;
+		self::$service_categories = null;
+	}
+
+	/**
+	 * The catalog buckets a pattern is declared in, as [ bucket => true ].
+	 *
+	 * Empty when the catalog does not know the pattern. Lets a caller tell a
+	 * pattern the blocker can act on from one it only ever sees on a `<link>`
+	 * or an `<img>`, which no pass rewrites.
+	 *
+	 * @since 1.5.0
+	 * @param string $pattern Catalog pattern, normally a scan row's domain.
+	 * @return array<string, bool>
+	 */
+	public static function catalog_buckets( string $pattern ): array {
+		self::catalog_categories();
+
+		return self::$catalog_buckets[ trim( $pattern ) ] ?? [];
 	}
 
 	/**
 	 * Catalog blocking patterns indexed as [ kind => [ pattern => category ] ],
 	 * plus an 'any' bucket mirroring the kind-blind duplicate check in
-	 * `Scan_Scripts::build_existing_pattern_index()`.
+	 * `Scan_Scripts::build_existing_pattern_index()`. Builds the pattern =>
+	 * bucket and service => category indexes in the same walk, so all share one
+	 * cache.
 	 *
 	 * @since 1.4.0
 	 * @return array<string, array<string, string>>
@@ -398,26 +487,28 @@ final class Resource_Categories {
 			return self::$catalog_categories;
 		}
 
-		$index = [
+		$index    = [
 			'script' => [],
 			'iframe' => [],
 			'any'    => [],
 		];
+		$buckets  = [];
+		$services = [];
 
-		foreach ( Services_Source::get_instance()->get_blocking_view() as $category => $services ) {
-			if ( ! is_array( $services ) ) {
+		foreach ( Services_Source::get_instance()->get_blocking_view() as $category => $entries ) {
+			if ( ! is_array( $entries ) ) {
 				continue;
 			}
-			foreach ( $services as $service ) {
-				foreach ( [
-					'scripts' => 'script',
-					'iframes' => 'iframe',
-				] as $bucket => $kind ) {
+			foreach ( $entries as $slug => $service ) {
+				$services[ (string) $slug ] = (string) $category;
+				foreach ( Pattern_Kinds::buckets() as $bucket ) {
+					$kind = Pattern_Kinds::resource_kind( $bucket );
 					foreach ( (array) ( $service[ $bucket ] ?? [] ) as $pattern ) {
 						$pattern = trim( (string) $pattern );
 						if ( $pattern !== '' ) {
-							$index[ $kind ][ $pattern ] = (string) $category;
-							$index['any'][ $pattern ]   = (string) $category;
+							$index[ $kind ][ $pattern ]     = (string) $category;
+							$index['any'][ $pattern ]       = (string) $category;
+							$buckets[ $pattern ][ $bucket ] = true;
 						}
 					}
 				}
@@ -425,6 +516,8 @@ final class Resource_Categories {
 		}
 
 		self::$catalog_categories = $index;
+		self::$catalog_buckets    = $buckets;
+		self::$service_categories = $services;
 
 		return $index;
 	}

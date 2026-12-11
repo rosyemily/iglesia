@@ -7,11 +7,13 @@ import {
 	useMemo,
 	memo,
 	Suspense,
+	useState,
 } from '@wordpress/element';
 import {
 	withSelect,
 	withDispatch,
 	useSelect,
+	useDispatch,
 	select as staticSelect,
 } from '@wordpress/data';
 import { STORE_NAME } from '@Store/constants';
@@ -21,14 +23,18 @@ import { Toaster, toast } from '@bsf/force-ui';
 import { GutenbergData, ClassicEditorData } from './dynamic-data-provider';
 import { Header, Footer } from '@SeoPopup/components';
 import { fetchMetaSettings } from '@/functions/api';
+import { startRequest, isLatestRequest } from '@/functions/request-sequence';
 import { usePageChecks } from '@SeoPopup/hooks';
 import { SCREENS } from './screens';
 import { useKeywordChecks } from '@SeoPopup/components/keyword-checks/hooks/use-keyword-checks';
 import { applyFilters } from '@wordpress/hooks';
+import { __ } from '@wordpress/i18n';
+import { ConfirmationDialog } from '@/global/components/confirmation-dialog';
 import {
 	isListingPage,
 	isUserContext,
 } from '@SeoPopup/components/page-seo-checks/analyzer/utils/page-builder';
+import { blockServerPermalink, classicServerPermalink } from './permalink';
 
 // Define toast globally for PRO plugin.
 if ( window && ! window?.toast ) {
@@ -46,18 +52,52 @@ const animateVariants = {
 
 // For Classic Editor drafts WP shows `?p=ID` as the sample anchor href —
 // the slug isn't in the URL until publish — but the live sanitized slug is
-// always kept in `#editable-post-name-full`. Build a synthetic URL from it
-// so the keyword-in-URL analyzer (substring match) sees the current slug.
+// always kept in `#editable-post-name-full`. The anchor text shows the full
+// URL (permalink base such as `/product/` or parent pages included) with an
+// abridged slug, so swap the full slug into it. This is the decoded URL the
+// editor shows, for keyword matching; the length check uses the one below.
 export const getClassicEditorPermalink = () => {
+	const sampleAnchor = document.querySelector( '#sample-permalink a' );
 	const slugSpan = document.getElementById( 'editable-post-name-full' );
 	const liveSlug = slugSpan?.textContent?.trim();
 	if ( liveSlug ) {
+		const displayedUrl = sampleAnchor?.cloneNode( true );
+		const abridgedSlug = displayedUrl?.querySelector( '#editable-post-name' );
+		if ( abridgedSlug ) {
+			abridgedSlug.textContent = liveSlug;
+			return displayedUrl.textContent.trim();
+		}
 		return `${ window.location.origin }/${ liveSlug }/`;
 	}
 
-	const sampleAnchor = document.querySelector( '#sample-permalink a' );
 	return sampleAnchor?.href || surerank_seo_popup?.link || '';
 };
+
+// The URL the server's length check counts (see ./permalink), falling back to
+// the decoded one when the slug box carries no template, such as the front
+// page or plain permalinks.
+export const getClassicEditorServerPermalink = () =>
+	classicServerPermalink( document ) || getClassicEditorPermalink();
+
+// Statuses whose saved link get_permalink() writes in full; the others get `?p=ID`.
+const FULL_LINK_STATUSES = [ 'publish', 'private' ];
+
+const getBlockEditorServerPermalink = ( editor ) =>
+	blockServerPermalink( {
+		serverTemplate: editor.getCurrentPostAttribute( 'surerank_url_template' ),
+		link: editor.getCurrentPostAttribute( 'link' ),
+		linkIsFull: FULL_LINK_STATUSES.includes(
+			editor.getCurrentPostAttribute( 'status' )
+		),
+		savedSlug: editor.getCurrentPostAttribute( 'slug' ),
+		editorTemplate: editor.getEditedPostAttribute( 'permalink_template' ),
+		encodedTemplate: surerank_seo_popup?.permalink_template,
+		postName:
+			editor.getEditedPostAttribute( 'slug' ) ||
+			editor.getEditedPostAttribute( 'generated_slug' ),
+	} ) ||
+	editor.getPermalink() ||
+	surerank_seo_popup?.link;
 
 export const getEditorData = () => {
 	const selectors = staticSelect( STORE_NAME );
@@ -80,6 +120,7 @@ export const getEditorData = () => {
 		return {
 			postContent: editor.getEditedPostContent() || '',
 			permalink: editor.getPermalink() || surerank_seo_popup?.link,
+			serverPermalink: getBlockEditorServerPermalink( editor ),
 			title: editor.getEditedPostAttribute( 'title' ) || '',
 			description: selectors.getPostSeoMeta()?.page_description || '',
 		};
@@ -94,6 +135,7 @@ export const getEditorData = () => {
 		return {
 			postContent: window.tinymce.get( 'content' ).getContent() || '',
 			permalink: getClassicEditorPermalink(),
+			serverPermalink: getClassicEditorServerPermalink(),
 			title: titleInput ? titleInput.value || '' : '',
 			description: selectors.getPostSeoMeta()?.page_description || '',
 		};
@@ -105,6 +147,7 @@ export const getEditorData = () => {
 	return {
 		postContent: textarea ? textarea.value || '' : '',
 		permalink: getClassicEditorPermalink(),
+		serverPermalink: getClassicEditorServerPermalink(),
 		title: titleInput ? titleInput.value || '' : '',
 		description: selectors.getPostSeoMeta()?.page_description || '',
 	};
@@ -145,17 +188,32 @@ const SeoModal = ( props ) => {
 			return;
 		}
 
+		// The listing page can switch rows, or reopen the same row, while this request is
+		// pending, so only the newest request for the row that started it may apply.
+		const requestedPostId = staticSelect( STORE_NAME ).getActivePostId();
+		const requestId = startRequest( 'seo-meta' );
+		const isStaleResponse = () =>
+			! isLatestRequest( 'seo-meta', requestId ) ||
+			staticSelect( STORE_NAME ).getActivePostId() !== requestedPostId;
+
 		try {
 			const response = await fetchMetaSettings();
+			if ( isStaleResponse() ) {
+				return;
+			}
 			toast.success( response.message );
 			setMetaDataAndDefaults( {
 				postSeoMeta: response.data,
 				globalDefaults: response.global_default,
 			} );
 		} catch ( error ) {
-			toast.error( error.message );
+			if ( ! isStaleResponse() ) {
+				toast.error( error.message );
+			}
 		} finally {
-			setInitialized( true );
+			if ( ! isStaleResponse() ) {
+				setInitialized( true );
+			}
 		}
 	}, [ initialized ] );
 
@@ -227,13 +285,53 @@ const SeoModal = ( props ) => {
 		);
 	}, [ initialized, updateModalState ] );
 
-	const closeModal = useCallback( () => {
+	const hasUnsavedSettings = useSelect(
+		( select ) =>
+			Object.keys( select( STORE_NAME ).getUnsavedMetaSettings() ?? {} )
+				.length > 0,
+		[]
+	);
+	const { resetUnsavedMetaSettings } = useDispatch( STORE_NAME );
+	const [ confirmDiscardOpen, setConfirmDiscardOpen ] = useState( false );
+
+	// Warn before leaving the page while SEO edits are unsaved. This component stays
+	// mounted after the popup closes, so the warning lasts as long as the edits do.
+	useEffect( () => {
+		if ( ! hasUnsavedSettings ) {
+			return;
+		}
+		const handleBeforeUnload = ( e ) => {
+			e.preventDefault();
+			e.returnValue = null;
+		};
+		window.addEventListener( 'beforeunload', handleBeforeUnload );
+		return () => {
+			window.removeEventListener( 'beforeunload', handleBeforeUnload );
+		};
+	}, [ hasUnsavedSettings ] );
+
+	const closeWithoutConfirm = useCallback( () => {
 		// Reset the AI suggestion cache on close so a reopened popup regenerates
 		// against the current content instead of serving suggestions built from
 		// stale inputs (content/focus keyword edited between sessions).
 		updateAppSettings( { generatedContents: {} } );
 		updateModalState( false );
 	}, [ updateAppSettings, updateModalState ] );
+
+	const closeModal = useCallback( () => {
+		// On listing pages reopening a row resets its state, so closing with unsaved
+		// edits would drop them without a save option. Ask before discarding.
+		if ( isListingPage() && hasUnsavedSettings ) {
+			setConfirmDiscardOpen( true );
+			return;
+		}
+		closeWithoutConfirm();
+	}, [ hasUnsavedSettings, closeWithoutConfirm ] );
+
+	const discardAndClose = useCallback( () => {
+		resetUnsavedMetaSettings();
+		closeWithoutConfirm();
+	}, [ resetUnsavedMetaSettings, closeWithoutConfirm ] );
 
 	const RenderScreen = useMemo( () => {
 		if ( appSettings?.currentScreen ) {
@@ -256,6 +354,19 @@ const SeoModal = ( props ) => {
 				<IsolatePageChecksHook />
 			</Suspense>
 			<Toaster className="z-[100000]" />
+			<ConfirmationDialog
+				open={ confirmDiscardOpen }
+				setOpen={ setConfirmDiscardOpen }
+				title={ __( 'Discard unsaved changes?', 'surerank' ) }
+				description={ __(
+					'You have unsaved SEO changes. If you close now, they will be lost.',
+					'surerank'
+				) }
+				confirmLabel={ __( 'Discard', 'surerank' ) }
+				cancelLabel={ __( 'Keep editing', 'surerank' ) }
+				confirmDestructive
+				onConfirm={ discardAndClose }
+			/>
 			<AnimatePresence>
 				{ modalState && (
 					<motion.div

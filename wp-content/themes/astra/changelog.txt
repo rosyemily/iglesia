@@ -1,5 +1,39 @@
 *** Astra Changelog ***
 
+2026-11-12 - version 4.14.3
+* Fix: WooCommerce - The Pay and Cancel buttons on the My Account order details page no longer touch each other, and the Actions label now lines up with them.
+* Fix: Header - The mobile header appeared while titles and content kept their desktop styles at a browser width of exactly 922px; the header and tablet styles now switch at the same breakpoint.
+* Fix: Customizer - Plugins that save Customizer settings through the REST API, such as Additional CSS from AI connectors, no longer fail with a server error.
+* Fix: WooCommerce - Imports that skip the default WooCommerce page creation, such as Starter Templates, no longer leave two blank, untitled pages behind.
+* Fix: Accessibility - Clicking the submenu arrow now opens the submenu instead of following the parent link, for screen reader, touch and mouse users.
+* Fix: Accessibility - Opening a second-level submenu from its arrow no longer collapses the parent submenu and hides the whole dropdown.
+
+2026-10-29 - version 4.14.2
+* Improvement: Performance - The theme no longer makes a blocking WP-Cron loopback request on every admin and frontend page load, avoiding a delay when the site can't reach its own URL.
+* Fix: Customizer - Resetting a header or footer border or separator color no longer saves it as empty, so the border stays visible after publishing.
+* Fix: Accessibility - The header cart link label is now translatable and reads "1 item" instead of "1 items" for screen readers when the cart holds a single product.
+* Fix: Customizer - Live preview edit icons and section outlines were misaligned on RTL sites.
+* Security: Abilities - The post meta abilities no longer let a Contributor read the titles or Astra layout settings of other users' drafts and private posts.
+
+2026-10-15 - version 4.14.1
+* Fix: WooCommerce - The Slide In Cart now opens after adding a product from shop, archive and other product listings when the header Cart Click Action is set to Cart Page.
+* Fix: WPML - Custom banner titles and descriptions for Blog/Post archive, WooCommerce catalog, EDD and SureCart archives are now translatable via String Translation.
+* Fix: RTL - Live Search results dropdown rendered as a squeezed, broken list on mobile and tablet on archive pages with pagination.
+* Fix: Menus - A plugin or custom walker passing a non-array value to the menu link attributes filter no longer triggers a fatal error that cuts the page off mid-render.
+* Fix: Menus - Markup added after a menu item's link is no longer altered, and submenu toggles now name their menu item and report the right open state to screen readers.
+* Fix: Metabox - Container, Sidebar and Advanced Settings options no longer show when editing the Posts page, since they don't apply to the blog listing.
+* Fix: Customizer - Setting the Body font family back to Default (inherit) now shows the default system font in the live preview instead of a serif fallback.
+* Fix: Accessibility - Pressing Esc no longer throws a console error, and closing the Slide-In Cart with Esc now returns focus to the cart icon.
+
+2026-09-24 - version 4.14.0
+* New: Global Palette - Add your own named custom colors with the new + button under Global > Colors, available in the block editor, Elementor and every Astra color picker. (https://wpastra.com/docs/custom-global-colors/)
+* Improvement: WooCommerce - Removed duplicate cart refresh requests on page load and after add to cart, reducing server load on shops.
+* Fix: EDD - Single download page showed an empty sidebar-width blank space on new installs until the download Sidebar Layout was saved once.
+* Fix: Clicking an anchor link with Smooth Scroll to ID enabled now updates the URL with the #hash after scrolling, keeping section links shareable and reload-safe.
+* Fix: Security - Blog / Archive - Author avatar alt attribute now escapes the post title, so markup in a title can no longer break out of it.
+* Security: Page and content background post meta values are now sanitized for CSS context, so a value saved by a lower-privileged user cannot inject rules into the frontend stylesheet.
+* Security: Live Search - Fixed Stored Cross-Site Scripting where a crafted post title could run script in a visitor's browser.
+
 2026-09-17 - version 4.13.12
 * Fix: Scheduled Customizer changes failed to publish with a fatal error when the changeset was applied by WP-Cron or WP-CLI.
 * Fix: Firefox rendered top level dropdown arrows on a separate row below the menu item on older sites, a regression from the 4.13.11 navigation touch target change.

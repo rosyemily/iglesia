@@ -8,6 +8,7 @@
 
 namespace SureDonation\Inc\Post_Types;
 
+use SureDonation\Inc\Helper;
 use SureDonation\Inc\Traits\Get_Instance;
 
 // Exit if accessed directly.
@@ -157,7 +158,9 @@ class Donation_Form {
 			'show_in_admin_bar'  => false,
 			'query_var'          => false,
 			'rewrite'            => false,
-			'capability_type'    => 'post',
+			// Admin-only, like every other SureDonation surface (GIT-553).
+			'capabilities'       => Helper::get_post_type_capabilities(),
+			'map_meta_cap'       => true,
 			'has_archive'        => false,
 			'hierarchical'       => false,
 			'supports'           => [ 'title', 'editor', 'custom-fields' ],
@@ -266,10 +269,12 @@ class Donation_Form {
 			'suredonation/input',
 			'suredonation/email',
 			'suredonation/number',
+			'suredonation/checkbox',
 			'suredonation/dropdown',
 			'suredonation/address',
 			'suredonation/phone',
 			'suredonation/url',
+			'suredonation/donor-comment',
 			'suredonation/heading',
 			'suredonation/html',
 			'suredonation/image',
@@ -342,6 +347,38 @@ class Donation_Form {
 			10,
 			2
 		);
+
+		// Prefill the editor title the same way forms auto-created with a campaign
+		// are named. It is only a starting value: the author can still edit it.
+		$campaign_title = $campaign->post_title;
+		add_filter(
+			'default_title',
+			static function ( $title, $post ) use ( $campaign_title ) {
+				if ( '' !== $title || ! $post instanceof \WP_Post || self::POST_TYPE !== $post->post_type ) {
+					return $title;
+				}
+				return self::get_campaign_form_title( $campaign_title );
+			},
+			10,
+			2
+		);
+	}
+
+	/**
+	 * Title for a donation form that belongs to a campaign.
+	 *
+	 * @param string $campaign_name Campaign name. Empty falls back to a generic title.
+	 * @return string
+	 * @since 1.7.3
+	 */
+	public static function get_campaign_form_title( $campaign_name = '' ) {
+		return $campaign_name
+			? sprintf(
+				/* translators: %s: campaign name */
+				__( '%s - Donation Form', 'suredonation' ),
+				$campaign_name
+			)
+			: __( 'Donation Form', 'suredonation' );
 	}
 
 	/**
@@ -537,8 +574,9 @@ class Donation_Form {
 	/**
 	 * Sanitize the raw markup stored in HTML blocks at save time.
 	 *
-	 * Runs wp_kses_post() over each suredonation/html block's htmlContent so the
-	 * stored value cannot hold markup the front end would strip on render. Applied
+	 * Runs Helper::kses_post_svg_safe() (wp_kses_post() after balancing inline
+	 * SVG) over each suredonation/html block's htmlContent so the stored value
+	 * cannot hold markup the front end would strip on render. Applied
 	 * to authors without the unfiltered_html capability. Inner blocks (columns,
 	 * groups) are walked recursively.
 	 *
@@ -559,7 +597,7 @@ class Donation_Form {
 				&& 'suredonation/html' === $block['blockName']
 				&& is_string( $block['attrs']['htmlContent'] )
 			) {
-				$sanitized = wp_kses_post( $block['attrs']['htmlContent'] );
+				$sanitized = Helper::kses_post_svg_safe( $block['attrs']['htmlContent'] );
 				if ( $sanitized !== $block['attrs']['htmlContent'] ) {
 					$block['attrs']['htmlContent'] = $sanitized;
 					$changed                       = true;
@@ -714,13 +752,7 @@ class Donation_Form {
 		}
 
 		// Generate form title.
-		$form_title = $campaign_name
-			? sprintf(
-				/* translators: %s: campaign name */
-				__( '%s - Donation Form', 'suredonation' ),
-				$campaign_name
-			)
-			: __( 'Donation Form', 'suredonation' );
+		$form_title = self::get_campaign_form_title( $campaign_name );
 
 		// Build the block content — template-provided markup when given, else the
 		// standard default form.

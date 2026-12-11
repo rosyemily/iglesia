@@ -160,9 +160,12 @@ if ( 'none' !== $pagination_type && 'carousel' !== $layout_type ) {
 }
 
 ?>
+<?php if ( ! empty( $carousel_preinit_css ) ) : ?>
+	<style><?php echo $carousel_preinit_css; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- CSS built from numeric vars and core media queries, neutralised by sanitize_inline_css(). ?></style>
+<?php endif; ?>
 <div
-	<?php echo wp_kses_data( $wrapper_attributes ); ?>
-	<?php echo wp_kses_data( wp_interactivity_data_wp_context( $post_context, 'spectra/post' ) ); ?>
+	<?php echo spectra_blocks_esc_attributes( $wrapper_attributes ); ?>
+	<?php echo spectra_blocks_esc_attributes( wp_interactivity_data_wp_context( $post_context, 'spectra/post' ) ); ?>
 	data-wp-interactive="spectra/post"
 	data-wp-router-region="query-<?php echo esc_attr( $query_id ); ?>"
 	data-wp-key="<?php echo esc_attr( $query_id ); ?>"

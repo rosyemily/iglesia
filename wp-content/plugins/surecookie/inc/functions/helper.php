@@ -20,6 +20,107 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Helper {
 	/**
+	 * Recorded in place of a value a site has opted not to collect.
+	 *
+	 * Non-empty on purpose: `ConsentLog::upsert()` rejects an empty IP or country
+	 * and would drop the whole proof-of-consent row rather than the field.
+	 *
+	 * @since 1.5.0
+	 */
+	public const REDACTED = '-';
+
+	/**
+	 * Query vars a frontend builder sets on its own edit render.
+	 *
+	 * `builder_id` covers Avada's preview frame rather than the `builder` var it
+	 * sets alongside, which is too generic a name to claim for one plugin.
+	 *
+	 * @since 1.5.0
+	 * @since 1.8.0 Avada's editor and preview frames.
+	 */
+	private const BUILDER_QUERY_VARS = [ 'elementor-preview', 'fl_builder', 'et_fb', 'bricks', 'vc_editable', 'fb-edit', 'builder_id' ];
+
+	/**
+	 * The capability every SureCookie admin surface is gated on.
+	 *
+	 * Resolved per call rather than cached: the filter is the only lever a site
+	 * has to keep its own Administrators out of the consent configuration, and
+	 * it is registered long after the constant is defined.
+	 *
+	 * @since 1.6.0
+	 * @return string
+	 */
+	public static function capability(): string {
+		/**
+		 * Filter: capability required to manage SureCookie.
+		 *
+		 * @since 1.6.0
+		 * @param string $capability Capability name. Default SURECOOKIE_CAPABILITY.
+		 */
+		$capability = apply_filters( 'surecookie_capability', SURECOOKIE_CAPABILITY );
+
+		// An empty or non-string value reaches current_user_can() as a capability
+		// nobody holds, locking every user out with no way back through the UI.
+		return is_string( $capability ) && $capability !== '' ? $capability : SURECOOKIE_CAPABILITY;
+	}
+
+	/**
+	 * Whether this request is a frontend builder's own edit render, where both
+	 * blocking and the banner stand aside.
+	 *
+	 * Blocking and asset enqueueing both read this, so the two cannot drift into a
+	 * canvas whose scripts are unblocked but which still gets a banner, or the reverse.
+	 *
+	 * @since 1.5.0
+	 * @since 1.8.0 Applies the editor bypass filter and marks the render uncacheable.
+	 * @return bool
+	 */
+	public static function is_builder_edit_render(): bool {
+		/**
+		 * Filter whether logged-in users who can edit content bypass blocking.
+		 * Return false to keep consent-blocking scripts, and so the banner, for editing staff.
+		 *
+		 * @since 1.5.0
+		 * @param bool $bypass Whether editors bypass blocking. Default true.
+		 */
+		if ( ! self::has_builder_query() || ! apply_filters( 'surecookie_bypass_blocking_for_editors', true ) ) {
+			return false;
+		}
+
+		// Neither an unblocked nor a bannerless render may reach visitors from a full-page cache.
+		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+			define( 'DONOTCACHEPAGE', true );
+		}
+
+		return true;
+	}
+
+	/**
+	 * Whether visitor IP addresses may be used for consent records.
+	 *
+	 * Off makes the consent-log path IP-free end to end: nothing is derived from
+	 * the address, so no geolocation request leaves the site and both stored
+	 * fields become `self::REDACTED`. Pro's Geographic Targeting resolves a
+	 * country for a different purpose, is disclosed separately, and is untouched.
+	 *
+	 * @since 1.5.0
+	 * @return bool False once a site opts out via `surecookie_skip_consent_logs_ips`.
+	 */
+	public static function consent_log_ip_enabled(): bool {
+		/**
+		 * Filter: skip the visitor IP in consent records entirely.
+		 *
+		 * True stores no IP and no country, and sends no IP to the geolocation
+		 * service. The consent record itself is still written, so Article 7(1)
+		 * proof of consent survives.
+		 *
+		 * @param bool $skip Whether to omit the IP. Default false.
+		 * @since 1.5.0
+		 */
+		return ! apply_filters( 'surecookie_skip_consent_logs_ips', false );
+	}
+
+	/**
 	 * Check if development mode is enabled.
 	 *
 	 * @since 0.0.1
@@ -174,21 +275,31 @@ class Helper {
 	 * @return bool True if the Pro plugin files are present.
 	 */
 	public static function is_pro_installed(): bool {
-		if ( self::is_pro_active() ) {
-			return true;
-		}
+		return self::is_pro_active() || self::get_pro_plugin_path() !== '';
+	}
 
+	/**
+	 * The Pro plugin's basename, whether or not it is active.
+	 *
+	 * Callers that offer in-place activation need the real file name rather than a
+	 * bool, and it must not be hardcoded: the directory follows whatever the
+	 * customer's zip unpacked as.
+	 *
+	 * @since 1.8.0
+	 * @return string Basename such as 'surecookie-pro/surecookie-pro.php', empty when not installed.
+	 */
+	public static function get_pro_plugin_path(): string {
 		if ( ! function_exists( 'get_plugins' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
 
 		foreach ( array_keys( get_plugins() ) as $plugin ) {
 			if ( strpos( (string) $plugin, 'surecookie-pro/' ) === 0 ) {
-				return true;
+				return (string) $plugin;
 			}
 		}
 
-		return false;
+		return '';
 	}
 
 	/**
@@ -287,5 +398,45 @@ class Helper {
 		}
 
 		return strtolower( sanitize_text_field( $host ) );
+	}
+
+	/**
+	 * Whether an editor's request carries a frontend builder's edit-render query.
+	 *
+	 * The capability is the credential: a query var alone would let any visitor
+	 * turn blocking off and hide the banner.
+	 *
+	 * @since 1.8.0
+	 * @return bool
+	 */
+	private static function has_builder_query(): bool {
+		if ( ! is_user_logged_in() || ! current_user_can( 'edit_posts' ) ) {
+			return false;
+		}
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- Presence-only gate on keys, which magic quotes never slash; the capability above is the credential.
+		$query = $_GET;
+
+		/**
+		 * Filter: query vars that mark a frontend builder's own edit render.
+		 *
+		 * No list of builders stays complete, so a site on one we do not ship can
+		 * name its own rather than turning blocking off site-wide.
+		 *
+		 * @since 1.5.0
+		 * @param array<int, string> $query_vars Builder query vars.
+		 */
+		$query_vars = apply_filters( 'surecookie_builder_query_vars', self::BUILDER_QUERY_VARS );
+		$query_vars = is_array( $query_vars ) ? array_filter( $query_vars, 'is_string' ) : self::BUILDER_QUERY_VARS;
+
+		foreach ( $query_vars as $query_var ) {
+			if ( isset( $query[ $query_var ] ) ) {
+				return true;
+			}
+		}
+
+		// Core's preview needs the id or nonce too, or a bare `?preview=1` would
+		// turn blocking off site-wide.
+		return isset( $query['preview'] ) && ( isset( $query['preview_id'] ) || isset( $query['preview_nonce'] ) );
 	}
 }

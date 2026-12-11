@@ -12,7 +12,8 @@
  *     consent banner, which must run before the trackers it gates.
  *
  * REST reads are also marked uncacheable: an edge that caches them serves the
- * admin its pre-save settings, which reads as a save silently reverting.
+ * admin its pre-save settings, which reads as a save silently reverting. So is
+ * a scan's render, which is unblocked and grants Consent Mode.
  *
  * @package SureCookie\Inc\Integrations\Cache
  * @since 1.4.0
@@ -20,7 +21,11 @@
 
 namespace SureCookie\Inc\Integrations\Cache;
 
+use SureCookie\Inc\Modules\ScriptBlocking\Entry_Match;
+use SureCookie\Inc\Modules\ScriptBlocking\Utils as Blocking_Utils;
+use SureCookie\Inc\Modules\Services\Pattern_Kinds;
 use SureCookie\Inc\Traits\GetInstance;
+use SureCookie\Inc\Utils\Logger;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit; // Exit if accessed directly.
@@ -51,13 +56,25 @@ class Init {
 	private const PATHS = [ 'surecookie/build/public', 'surecookie/assets/css/' ];
 
 	/**
+	 * The one token every SureCookie tag carries somewhere: a handle, an inline
+	 * script id, a URL or a `data-surecookie-*` attribute. Only for lists matched
+	 * against the whole tag, where it is the only keyword reaching the DOM guard's
+	 * inline script and Pro's own handles, both of which carry no path of ours.
+	 *
+	 * @since 1.9.0
+	 */
+	private const TAG_TOKEN = 'surecookie';
+
+	/**
 	 * CSS selectors covering everything the banner renders, for optimisers whose
-	 * allowlists match selectors rather than files. Every rule we ship is
-	 * namespaced, so the two prefixes below cover all of them.
+	 * allowlists match selectors rather than files. The class prefix ships in both
+	 * forms because the consumers disagree: LiteSpeed globs it (7.9.3 prints
+	 * "Wildcard * supported" under both allowlists), while FlyingPress matches each
+	 * entry as a plain substring, where a trailing `*` covers nothing.
 	 *
 	 * @since 1.4.0
 	 */
-	private const SELECTORS = [ '#surecookie-public-root', '.surecookie-*' ];
+	private const SELECTORS = [ '#surecookie-public-root', '#surecookie-preferences-root', '.surecookie-', '.surecookie-*' ];
 
 	/**
 	 * Opt-out attributes for our own assets.
@@ -73,6 +90,19 @@ class Init {
 	 * @since 1.4.0
 	 */
 	private const DEPENDENCY_ATTRIBUTES = 'data-no-optimize="1" data-no-defer="1" data-no-delay="1" data-cfasync="false"';
+
+	/**
+	 * The same opt-outs as ATTRIBUTES, keyed for `wp_inline_script_attributes`.
+	 *
+	 * @since 1.5.0
+	 */
+	private const INLINE_ATTRIBUTES = [
+		'data-no-optimize' => '1',
+		'data-no-defer'    => '1',
+		'data-no-delay'    => '1',
+		'data-no-minify'   => '1',
+		'data-cfasync'     => 'false',
+	];
 
 	/**
 	 * Exclusion filters taking an array of URL path fragments.
@@ -92,9 +122,10 @@ class Init {
 		'rocket_excluded_inline_js_content',
 		'perfmatters_delay_js_exclusions',
 		'perfmatters_defer_js_exclusions',
-		'flying_press_exclude_from_delay_js',
-		'flying_press_exclude_from_defer_js',
 		'wphb_delay_js_exclusions',
+		// With aggregation on, Autoptimize still minifies an excluded file under a new name.
+		'autoptimize_filter_js_consider_minified',
+		'autoptimize_filter_css_consider_minified',
 	];
 
 	/**
@@ -110,6 +141,37 @@ class Init {
 		'sgo_js_minify_exclude',
 		'sgo_css_combine_exclude',
 		'sgo_css_minify_exclude',
+	];
+
+	/**
+	 * Exclusion filters taking an array of keywords matched as a case-insensitive
+	 * substring of the whole script tag, src, id and inline body alike.
+	 *
+	 * FlyingPress 4.16.x ONLY. 5.0.0 folded defer into one delay pass with no
+	 * filter over its exclude list and reads none of the `data-no-*` attributes
+	 * above; 5.x is covered by extend_flyingpress_config() instead. Kept because
+	 * they are correct on 4.16.x and cost nothing where nobody applies them.
+	 *
+	 * @since 1.8.1
+	 */
+	private const FILTERS_TAG_KEYWORDS = [
+		'flying_press_exclude_from_defer:js',
+		'flying_press_exclude_from_delay:js',
+	];
+
+	/**
+	 * FlyingPress 5 exclusion lists, read off its public static config rather than
+	 * a filter, mapped to the shape each one takes. Names read from 5.6.7:
+	 * `src/Optimizer/JavaScript.php:115` and `:140` for the two delay lists,
+	 * `src/CloudOptimizer.php:102` for the selectors, all declared in
+	 * `src/Config.php:23-28`.
+	 *
+	 * @since 1.9.0
+	 */
+	private const FLYINGPRESS_CONFIG_LISTS = [
+		'js_delay_excludes'             => 'keywords',
+		'js_delay_third_party_excludes' => 'keywords',
+		'css_rucss_include_selectors'   => 'selectors',
 	];
 
 	/**
@@ -133,6 +195,31 @@ class Init {
 	];
 
 	/**
+	 * Exclusion filters asked once per resource, wanting a boolean back.
+	 *
+	 * W3 Total Cache reads none of the opt-out attributes above, so its own
+	 * filter is the only lever it offers.
+	 *
+	 * @since 1.6.0
+	 */
+	private const FILTERS_PER_FILE = [
+		'w3tc_minify_js_do_tag_minification',
+		'w3tc_minify_css_do_tag_minification',
+	];
+
+	/**
+	 * Headers that keep a response out of the browser, page cache and CDN.
+	 *
+	 * @since 1.6.1
+	 */
+	private const NO_STORE_HEADERS = [
+		'Cache-Control'     => 'no-store, no-cache, must-revalidate, max-age=0',
+		'Pragma'            => 'no-cache',
+		// Cloudflare and other edges honour this even under a cache-everything rule.
+		'CDN-Cache-Control' => 'no-store',
+	];
+
+	/**
 	 * Page caches that clear via an action.
 	 *
 	 * @since 1.4.0
@@ -146,11 +233,10 @@ class Init {
 		'swift_performance_clear_all_cache',
 		'wpo_cache_flush',
 		'nitropack_sdk_purge_all',
-		'flying_press_purge_everything',
 	];
 
 	/**
-	 * Page caches that clear via a function.
+	 * Page caches that clear via a callable.
 	 *
 	 * Typed loosely on purpose: these belong to plugins that may not be
 	 * installed, so they must stay unresolved names rather than known symbols.
@@ -162,6 +248,9 @@ class Init {
 		'w3tc_flush_all',
 		'wp_cache_clear_cache',
 		'wpfc_clear_all_cache',
+		// FlyingPress exposes no purge action: it fires only
+		// `flying_press_purge_everything:before`/`:after` around this call (#1477).
+		'\FlyingPress\Purge::purge_everything',
 	];
 
 	/**
@@ -198,6 +287,32 @@ class Init {
 	private $dependency_paths = null;
 
 	/**
+	 * Resolved first-party blocking patterns, cached for the request.
+	 *
+	 * @var array<int, string>|null
+	 * @since 1.6.1
+	 */
+	private $tracker_paths = null;
+
+	/**
+	 * Resolved third-party blocking patterns, cached for the request.
+	 *
+	 * @var array<int, string>|null
+	 * @since 1.6.1
+	 */
+	private $external_tracker_fragments = null;
+
+	/**
+	 * What this request appended to FlyingPress's in-memory config, keyed by
+	 * config key, so the pre-update guard can subtract exactly that and leave the
+	 * site owner's own entries standing.
+	 *
+	 * @var array<string, array<int, string>>
+	 * @since 1.9.0
+	 */
+	private $flyingpress_injected = [];
+
+	/**
 	 * Constructor.
 	 *
 	 * @since 1.4.0
@@ -220,10 +335,12 @@ class Init {
 		$this->paths = (array) apply_filters( 'surecookie_cache_asset_paths', self::PATHS );
 
 		add_filter( 'script_loader_tag', [ $this, 'mark_script' ], 20, 2 );
+		add_filter( 'wp_inline_script_attributes', [ $this, 'mark_inline_script' ], 20 );
 		add_filter( 'style_loader_tag', [ $this, 'mark_style' ], 20, 2 );
 		add_filter( 'rest_post_dispatch', [ $this, 'no_store_rest' ], 10, 3 );
+		add_filter( 'wp_headers', [ $this, 'no_store_scan' ], PHP_INT_MAX );
 
-		add_action( 'surecookie_admin_settings_after_processing', [ $this, 'purge' ] );
+		add_action( 'surecookie_admin_settings_after_processing', [ self::class, 'purge' ] );
 
 		$this->register_exclusions();
 	}
@@ -232,14 +349,15 @@ class Init {
 	 * Keep the banner script out of defer/delay/combine passes.
 	 *
 	 * `data-cfasync` covers Cloudflare Rocket Loader, the `data-no-*` trio is
-	 * honoured by LiteSpeed, WP Rocket, Perfmatters and SG Optimizer.
+	 * honoured by LiteSpeed, WP Rocket and SG Optimizer. Perfmatters documents no
+	 * `data-no-*` attribute on any asset: its own filters are its only lever.
 	 *
 	 * @param mixed $tag    Script tag HTML.
 	 * @param mixed $handle Script handle.
 	 * @since 1.4.0
 	 * @return mixed
 	 */
-	public function mark_script( $tag, $handle ) {
+	public function mark_script( $tag = null, $handle = null ) {
 		if ( ! is_string( $tag ) ) {
 			return $tag;
 		}
@@ -262,6 +380,42 @@ class Init {
 	}
 
 	/**
+	 * Arm our inline scripts like the tags they belong to.
+	 *
+	 * `script_loader_tag` never sees these; core prints localized data through
+	 * `wp_get_inline_script_tag()`. Arming the bundle alone is worse than arming
+	 * neither: Rocket Loader then defers the settings the banner reads once at mount.
+	 *
+	 * @param mixed $attributes Inline script attributes.
+	 * @since 1.5.0
+	 * @return mixed
+	 */
+	public function mark_inline_script( $attributes = null ) {
+		if ( ! is_array( $attributes ) ) {
+			return $attributes;
+		}
+
+		$handle = $this->inline_owner( $attributes['id'] ?? '' );
+
+		// '' means "not one of ours", so it must never be looked up: one falsy
+		// entry anywhere in the graph would otherwise match every inline script on
+		// the page, core's and every third party's, and silently opt them all out.
+		if ( $handle === '' ) {
+			return $attributes;
+		}
+
+		if ( in_array( $handle, $this->handles, true ) ) {
+			return array_merge( $attributes, self::INLINE_ATTRIBUTES );
+		}
+
+		if ( in_array( $handle, $this->dependency_handles(), true ) ) {
+			return array_merge( $attributes, array_diff_key( self::INLINE_ATTRIBUTES, [ 'data-no-minify' => '' ] ) );
+		}
+
+		return $attributes;
+	}
+
+	/**
 	 * Keep the banner stylesheet out of combine/UCSS passes.
 	 *
 	 * @param mixed $tag    Style tag HTML.
@@ -269,7 +423,7 @@ class Init {
 	 * @since 1.4.0
 	 * @return mixed
 	 */
-	public function mark_style( $tag, $handle ) {
+	public function mark_style( $tag = null, $handle = null ) {
 		if ( ! is_string( $tag ) || ! in_array( $handle, $this->handles, true ) ) {
 			return $tag;
 		}
@@ -290,7 +444,7 @@ class Init {
 	 * @since 1.4.0
 	 * @return mixed
 	 */
-	public function no_store_rest( $result, $server, $request ) {
+	public function no_store_rest( $result = null, $server = null, $request = null ) {
 		if ( ! is_object( $result ) || ! method_exists( $result, 'header' ) ) {
 			return $result;
 		}
@@ -309,26 +463,95 @@ class Init {
 			define( 'DONOTCACHEPAGE', true );
 		}
 
-		$result->header( 'Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0' );
-		$result->header( 'Pragma', 'no-cache' );
-		// Cloudflare and other edges honour this even under a cache-everything rule.
-		$result->header( 'CDN-Cache-Control', 'no-store' );
+		foreach ( self::NO_STORE_HEADERS as $name => $value ) {
+			$result->header( $name, $value );
+		}
 
 		return $result;
 	}
 
 	/**
-	 * Purge page caches after settings are saved.
+	 * Keep a scan's render out of every cache.
+	 *
+	 * The bypass rides a request header no page cache varies on, so a stored copy
+	 * would serve visitors unparked trackers and granted Consent Mode (#1236).
+	 *
+	 * @param mixed $headers Response headers from `wp_headers`.
+	 * @since 1.6.1
+	 * @return mixed
+	 */
+	public function no_store_scan( $headers = null ) {
+		if ( ! is_array( $headers ) || ! ( Blocking_Utils::is_scan_bypass_request() || Blocking_Utils::is_scan_probe() ) ) {
+			return $headers;
+		}
+
+		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+			define( 'DONOTCACHEPAGE', true );
+		}
+
+		return array_merge( $headers, self::NO_STORE_HEADERS );
+	}
+
+	/**
+	 * Whether a full-page cache could store this response and replay it.
+	 *
+	 * Every cache bypasses a logged-in visitor, a non-GET request and anything
+	 * carrying `DONOTCACHEPAGE`; what is left is an anonymous render whose
+	 * headers the next visitor may be served, so nothing per-visitor may ride
+	 * on one. Reading an uncacheable request as cacheable only withholds a
+	 * header, which is the safe side of a wrong answer.
+	 *
+	 * @since 1.8.0
+	 * @return bool
+	 */
+	public static function is_cacheable_request(): bool {
+		if ( is_user_logged_in() || is_admin() || wp_doing_ajax() || wp_doing_cron() ) {
+			return false;
+		}
+
+		if ( ( defined( 'WP_CLI' ) && WP_CLI ) || ( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) ) {
+			return false;
+		}
+
+		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) : 'GET';
+
+		return strtoupper( $method ) === 'GET';
+	}
+
+	/**
+	 * Purge page caches after settings are saved, and once after an upgrade.
 	 *
 	 * Public settings are localised into the page HTML, so a cached page keeps
-	 * serving the previous banner configuration until its TTL expires.
+	 * serving the previous banner configuration until its TTL expires. Static
+	 * because it holds no state: the upgrade migration purges through
+	 * purge_all() from cron at init:10, and constructing this class that early
+	 * would freeze its asset filters before Pro has booted.
 	 *
 	 * @since 1.4.0
 	 * @return void
 	 */
-	public function purge(): void {
+	public static function purge(): void {
+		self::purge_all();
+	}
+
+	/**
+	 * Purge every known page cache, each on its own so one that throws cannot
+	 * stop the rest. Separate from purge() because an action callback must not
+	 * return a value, and the upgrade migration needs to know the outcome.
+	 *
+	 * @since 1.9.0
+	 * @return bool False when any cache threw. Nothing propagates to the caller.
+	 */
+	public static function purge_all(): bool {
+		$purged = true;
+
 		foreach ( self::PURGE_ACTIONS as $hook ) {
-			do_action( $hook );
+			$purged = self::purge_one(
+				$hook,
+				static function () use ( $hook ) {
+					do_action( $hook );
+				}
+			) && $purged;
 		}
 
 		/**
@@ -341,7 +564,7 @@ class Init {
 
 		foreach ( (array) $functions as $function ) {
 			if ( is_string( $function ) && is_callable( $function ) ) {
-				call_user_func( $function );
+				$purged = self::purge_one( $function, $function ) && $purged;
 			}
 		}
 
@@ -349,20 +572,62 @@ class Init {
 		// treated as a known symbol at analysis time.
 		$autoptimize = '\autoptimizeCache';
 		if ( class_exists( $autoptimize ) && is_callable( [ $autoptimize, 'clearall' ] ) ) {
-			call_user_func( [ $autoptimize, 'clearall' ] );
+			$purged = self::purge_one( 'autoptimizeCache::clearall', [ $autoptimize, 'clearall' ] ) && $purged;
 		}
 
 		// Deliberately no wp_cache_flush(): that empties the whole site's object
 		// cache, and update_option() has already invalidated our own entry.
 		// Page caches are handled above.
 
-		/**
-		 * Fires after SureCookie has asked the known caches to purge, for hosts
-		 * and plugins not covered above.
-		 *
-		 * @since 1.4.0
-		 */
-		do_action( 'surecookie_purge_caches' );
+		return self::purge_one(
+			'surecookie_purge_caches',
+			static function () {
+				/**
+				 * Fires after SureCookie has asked the known caches to purge, for hosts
+				 * and plugins not covered above.
+				 *
+				 * @since 1.4.0
+				 */
+				do_action( 'surecookie_purge_caches' );
+			}
+		) && $purged;
+	}
+
+	/**
+	 * Run one cache's purge, logging a failure instead of propagating it.
+	 *
+	 * @since 1.9.0
+	 * @param string   $name  Hook or callable, for the log.
+	 * @param callable $purge The purge to run.
+	 * @return bool False when it threw.
+	 */
+	private static function purge_one( string $name, callable $purge ): bool {
+		try {
+			call_user_func( $purge );
+			return true;
+		} catch ( \Throwable $e ) {
+			// A warning: Logger routes 'error' to WP_CLI::error(), which halts the command.
+			Logger::get_instance()->log( sprintf( 'SureCookie: cache purge "%1$s" failed - %2$s', $name, $e->getMessage() ), 'warning' );
+			return false;
+		}
+	}
+
+	/**
+	 * Handle an inline script id belongs to, or '' when it is not one of ours.
+	 *
+	 * @param mixed $id Inline script id, e.g. `surecookie-public-js-extra`.
+	 * @return string
+	 */
+	private function inline_owner( $id ): string {
+		$id = (string) $id;
+
+		foreach ( [ '-js-extra', '-js-before', '-js-after' ] as $suffix ) {
+			if ( str_ends_with( $id, $suffix ) ) {
+				return substr( $id, 0, - strlen( $suffix ) );
+			}
+		}
+
+		return '';
 	}
 
 	/**
@@ -458,6 +723,233 @@ class Init {
 	}
 
 	/**
+	 * First-party blocking patterns, as the fragments exclusion lists match on.
+	 *
+	 * An optimiser that rewrites the page before the blocker, or renames a local file
+	 * as it prints, hands the blocker a tracker URL its pattern no longer matches.
+	 * Reached from those buffers' display handlers, as the blocker's read is.
+	 *
+	 * @since 1.6.1
+	 * @return array<int, string>
+	 */
+	private function tracker_paths(): array {
+		if ( ! empty( $this->tracker_paths ) ) {
+			return $this->tracker_paths;
+		}
+
+		$catalog  = apply_filters( 'surecookie_known_scripts', [] );
+		$site     = Entry_Match::without_www( strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) ) );
+		$patterns = [];
+
+		foreach ( is_array( $catalog ) ? $catalog : [] as $services ) {
+			foreach ( is_array( $services ) ? $services : [] as $service ) {
+				foreach ( array_keys( Pattern_Kinds::enforced() ) as $bucket ) {
+					$patterns[] = is_array( $service ) ? (array) ( $service[ $bucket ] ?? [] ) : [];
+				}
+			}
+		}
+
+		$paths = [];
+
+		foreach ( array_filter( array_merge( [], ...$patterns ), 'is_string' ) as $pattern ) {
+			$parts = Entry_Match::parts( $pattern );
+
+			// Another host stays out here (WP Rocket's copy of an external script is
+			// external_tracker_fragments()), and a bare site host has no path: as a
+			// fragment it would exclude every file on the site.
+			if ( ( $parts['host'] !== '' && Entry_Match::without_www( $parts['host'] ) !== $site ) || trim( $parts['path'], '/' ) === '' ) {
+				continue;
+			}
+
+			// WP Rocket joins these lists into one regex, where a single stray `(`
+			// voids every exclusion, the banner's included.
+			if ( preg_match( '#^[\w.~/-]+$#', $parts['path'] ) ) {
+				$paths[] = $parts['path'];
+			}
+		}
+
+		$this->tracker_paths = array_values( array_unique( $paths ) );
+
+		return $this->tracker_paths;
+	}
+
+	/**
+	 * Third-party script patterns, as the substrings WP Rocket's external-JS
+	 * exclusion list matches on.
+	 *
+	 * WP Rocket copies an external script under its own cache path when it
+	 * minifies it, so plausible.io/js/script.js reaches the blocker as
+	 * /wp-content/cache/min/1/js/script.js, matches no pattern and runs before
+	 * consent. Kept at its real URL, the host pattern still catches it.
+	 *
+	 * @since 1.6.1
+	 * @return array<int, string>
+	 */
+	private function external_tracker_fragments(): array {
+		if ( $this->external_tracker_fragments !== null ) {
+			return $this->external_tracker_fragments;
+		}
+
+		$catalog   = apply_filters( 'surecookie_known_scripts', [] );
+		$site      = Entry_Match::without_www( strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) ) );
+		$fragments = [];
+
+		foreach ( is_array( $catalog ) ? $catalog : [] as $services ) {
+			foreach ( is_array( $services ) ? $services : [] as $service ) {
+				foreach ( is_array( $service ) ? (array) ( $service['scripts'] ?? [] ) : [] as $pattern ) {
+					$pattern = is_string( $pattern ) ? strtolower( trim( $pattern ) ) : '';
+					$host    = Entry_Match::without_www( Entry_Match::parts( $pattern )['host'] );
+
+					if ( $pattern !== '' && $host !== $site && preg_match( '#^[\w.~/-]+$#', $pattern ) ) {
+						$fragments[] = $pattern;
+					}
+				}
+			}
+		}
+
+		$this->external_tracker_fragments = array_values( array_unique( $fragments ) );
+
+		return $this->external_tracker_fragments;
+	}
+
+	/**
+	 * Every keyword a whole-tag exclusion list needs.
+	 *
+	 * Handles and paths both, because such a list is matched against the whole
+	 * tag: the handle is the only thing reaching our inline payloads, which core
+	 * names `{handle}-js-extra`/`-translations`.
+	 *
+	 * @since 1.9.0
+	 * @return array<int, string>
+	 */
+	private function tag_keywords(): array {
+		$keywords = array_merge(
+			[ self::TAG_TOKEN ],
+			$this->handles,
+			$this->dependency_handles(),
+			$this->tracker_handles(),
+			$this->paths,
+			$this->dependency_paths(),
+			$this->tracker_paths()
+		);
+
+		return array_values(
+			array_filter(
+				$keywords,
+				// A substring match, so an empty keyword matches every script on the
+				// page and voids the exclusion list.
+				static function ( $keyword ) {
+					return is_string( $keyword ) && $keyword !== '';
+				}
+			)
+		);
+	}
+
+	/**
+	 * Append our keywords to FlyingPress 5's in-memory exclusion lists.
+	 *
+	 * 5.0.0 dropped the 4.16 exclusion filters, so the config array read at
+	 * optimize time is the only lever left. Hung on the last gate of
+	 * `Caching::is_current_request_cacheable()` (5.6.7 `src/Caching.php:264`),
+	 * which `Optimizer::process_output()` calls before any pass
+	 * (`src/Optimizer.php:18`): that fires once per optimised render and never in
+	 * admin or REST, so the appended values cannot reach a settings screen.
+	 * FlyingPress's own verdict is returned untouched.
+	 *
+	 * @param mixed $cacheable FlyingPress's cacheability verdict.
+	 * @since 1.9.0
+	 * @return mixed
+	 */
+	public function extend_flyingpress_config( $cacheable = null ) {
+		// Variable class name: the optional plugin must not become a known symbol.
+		$config_class = '\FlyingPress\Config';
+
+		if ( ! class_exists( $config_class ) || ! is_array( $config_class::$config ) ) {
+			return $cacheable;
+		}
+
+		$config   = $config_class::$config;
+		$keywords = $this->tag_keywords();
+
+		foreach ( self::FLYINGPRESS_CONFIG_LISTS as $key => $shape ) {
+			// Only lists this FlyingPress build actually ships: inventing a key
+			// leaves junk in a config its own settings screen round-trips.
+			if ( ! isset( $config[ $key ] ) || ! is_array( $config[ $key ] ) ) {
+				continue;
+			}
+
+			$new = array_values( array_diff( 'selectors' === $shape ? self::SELECTORS : $keywords, $config[ $key ] ) );
+
+			if ( [] === $new ) {
+				continue;
+			}
+
+			$config[ $key ]                     = array_merge( $config[ $key ], $new );
+			$this->flyingpress_injected[ $key ] = array_merge( $this->flyingpress_injected[ $key ] ?? [], $new );
+		}
+
+		$config_class::$config = $config;
+
+		return $cacheable;
+	}
+
+	/**
+	 * Keep what we appended out of FlyingPress's stored settings.
+	 *
+	 * `Config::update_config()` merges into the same in-memory array and writes it
+	 * (5.6.7 `src/Config.php:179-180`), so without this a save could silently
+	 * adopt our keywords as the owner's own configuration and leave them behind
+	 * when SureCookie is gone. Subtracts only what this request added.
+	 *
+	 * @param mixed $value Option value about to be written.
+	 * @since 1.9.0
+	 * @return mixed
+	 */
+	public function strip_flyingpress_config( $value = null ) {
+		if ( ! is_array( $value ) ) {
+			return $value;
+		}
+
+		foreach ( $this->flyingpress_injected as $key => $injected ) {
+			if ( isset( $value[ $key ] ) && is_array( $value[ $key ] ) ) {
+				$value[ $key ] = array_values( array_diff( $value[ $key ], $injected ) );
+			}
+		}
+
+		return $value;
+	}
+
+	/**
+	 * Registered handles whose src a first-party blocking pattern matches, for
+	 * the lists that exclude by handle.
+	 *
+	 * @since 1.6.1
+	 * @return array<int, string>
+	 */
+	private function tracker_handles(): array {
+		$paths = $this->tracker_paths();
+
+		if ( $paths === [] || ! function_exists( 'wp_scripts' ) ) {
+			return [];
+		}
+
+		$handles = [];
+
+		foreach ( wp_scripts()->registered as $handle => $script ) {
+			$src = is_string( $script->src ) ? $script->src : '';
+
+			foreach ( $paths as $path ) {
+				if ( $src !== '' && stripos( $src, $path ) !== false ) {
+					$handles[] = (string) $handle;
+					break;
+				}
+			}
+		}
+
+		return $handles;
+	}
+
+	/**
 	 * Add the opt-out attributes to a tag, if not already present.
 	 *
 	 * @param string $tag        Tag HTML.
@@ -468,21 +960,42 @@ class Init {
 	 * @return string
 	 */
 	private function add_attributes( string $tag, string $needle, string $attributes = self::ATTRIBUTES, string $marker = 'data-no-optimize' ): string {
-		if ( strpos( $tag, $marker ) !== false ) {
-			return $tag;
-		}
+		$opener = rtrim( $needle );
 
-		return str_replace( $needle, $needle . $attributes . ' ', $tag );
+		// Match whole elements, not bare opening tags. One `script_loader_tag`
+		// value carries the element and its localized payloads in either order, so
+		// a payload already marked by mark_inline_script() must not veto the
+		// element beside it. Stepping over each body is what stops a literal
+		// `<script` inside a payload reading as another opening tag; `link` is void
+		// and has no body to step over.
+		$body = $opener === '<script' ? '(?:.*?<\\/script>)?' : '';
+		return (string) preg_replace_callback(
+			'/' . preg_quote( $opener, '/' ) . '(?=[\s>])[^>]*>' . $body . '/is',
+			static function ( array $match ) use ( $opener, $attributes, $marker ): string {
+				$end  = (int) strpos( $match[0], '>' );
+				$open = substr( $match[0], 0, $end + 1 );
+
+				if ( strpos( $open, $marker ) !== false ) {
+					return $match[0];
+				}
+
+				return $opener . ' ' . $attributes . ' '
+					. ltrim( substr( $open, strlen( $opener ) ) )
+					. substr( $match[0], $end + 1 );
+			},
+			$tag
+		);
 	}
 
 	/**
-	 * Register this plugin's assets with every known exclusion list.
+	 * Register this plugin's assets, and the first-party trackers it blocks, with
+	 * every known exclusion list.
 	 *
 	 * WordPress has no core API for "leave this asset alone", so each plugin
 	 * exposes its own filter. They differ in the shape they expect - paths,
-	 * handles, selectors or CSV - so each shape gets its own table. Passing the
-	 * wrong shape fails silently, so add a filter only to a table whose shape
-	 * has been checked against that plugin's source.
+	 * handles, selectors, CSV or a per-resource boolean - so each shape gets its
+	 * own table. Passing the wrong shape fails silently, so add a filter only to
+	 * a table whose shape has been checked against that plugin's source.
 	 *
 	 * @since 1.4.0
 	 * @return void
@@ -492,10 +1005,10 @@ class Init {
 		// where no script is registered yet and the dependency graph is empty.
 		$self    = $this;
 		$paths   = static function () use ( $self ) {
-			return array_merge( $self->paths, $self->dependency_paths() );
+			return array_merge( $self->paths, $self->dependency_paths(), $self->tracker_paths() );
 		};
 		$handles = static function () use ( $self ) {
-			return array_merge( $self->handles, $self->dependency_handles() );
+			return array_merge( $self->handles, $self->dependency_handles(), $self->tracker_handles() );
 		};
 
 		$append = static function ( callable $values ) {
@@ -511,6 +1024,58 @@ class Init {
 		foreach ( self::FILTERS_HANDLES as $filter ) {
 			add_filter( $filter, $append( $handles ) );
 		}
+
+		// Keyword lists see the whole tag, so the handle is what reaches our inline
+		// payloads: core names them `{handle}-js-extra`/`-translations`, which no
+		// path matches. Leaving those deferred while the bundle is not is what threw
+		// `wp is not defined` and showed English labels on a cached page (#1477).
+		$keywords = static function () use ( $self ) {
+			return $self->tag_keywords();
+		};
+
+		foreach ( self::FILTERS_TAG_KEYWORDS as $filter ) {
+			add_filter( $filter, $append( $keywords ) );
+		}
+
+		// FlyingPress 5 fires none of those and reads the same lists off its public
+		// static config instead, so ours are appended in memory for the render and
+		// subtracted again before anything can store them (#1567).
+		add_filter( 'flying_press_is_cacheable', [ $this, 'extend_flyingpress_config' ] );
+		add_filter( 'pre_update_option_FLYING_PRESS_CONFIG', [ $this, 'strip_flyingpress_config' ] );
+
+		add_filter(
+			'rocket_minify_excluded_external_js',
+			$append(
+				static function () use ( $self ) {
+					return $self->external_tracker_fragments();
+				}
+			)
+		);
+
+		// Remove Unused CSS drops what the HTML does not use, and the banner mounts later:
+		// it lost its z-index tokens on WP Rocket (#1297) and every rule it has on
+		// Perfmatters, which had no CSS lever at all (#1042). Our own asset paths only,
+		// because both lists keep a whole matching stylesheet.
+		$own_paths = static function () use ( $self ) {
+			return $self->paths;
+		};
+
+		add_filter( 'rocket_rucss_external_exclusions', $append( $own_paths ) );
+		add_filter( 'perfmatters_rucss_excluded_stylesheets', $append( $own_paths ) );
+
+		add_filter(
+			'rocket_rucss_inline_atts_exclusions',
+			$append(
+				static function () use ( $self ) {
+					return array_map(
+						static function ( $handle ) {
+							return $handle . '-inline-css';
+						},
+						$self->handles
+					);
+				}
+			)
+		);
 
 		$selectors = static function () {
 			return self::SELECTORS;
@@ -530,11 +1095,61 @@ class Init {
 			);
 		}
 
-		// Hummingbird asks once per handle and wants a boolean back, not a list.
+		// W3TC hands us its own file identity: docroot-relative, or the full URL
+		// when the resource is external. Neither carries the leading slash a
+		// dependency path has, and an empty needle would match every file on the
+		// site, so both are handled before the comparison.
+		foreach ( self::FILTERS_PER_FILE as $filter ) {
+			add_filter(
+				$filter,
+				static function ( $minify, $tag = '', $file = '' ) use ( $paths ) {
+					if ( ! $minify || ! is_string( $file ) ) {
+						return $minify;
+					}
+
+					// W3TC's src/href regexes read a parked tag's data-surecookie-src/-href as live and would bundle it pre-consent.
+					if ( is_string( $tag ) && strpos( $tag, 'data-surecookie-category' ) !== false ) {
+						return false;
+					}
+
+					foreach ( $paths() as $path ) {
+						$needle = ltrim( (string) $path, '/' );
+
+						if ( $needle !== '' && strpos( $file, $needle ) !== false ) {
+							return false;
+						}
+					}
+
+					return $minify;
+				},
+				10,
+				3
+			);
+		}
+
+		// Hummingbird asks once per resource and wants a boolean back. Trackers are
+		// matched on the URL it passes, so no per-handle scan of every registered script.
+		foreach ( [ 'wphb_minify_resource', 'wphb_combine_resource' ] as $filter ) {
+			add_filter(
+				$filter,
+				static function ( $value, $handle = '', $type = '', $url = '' ) use ( $self ) {
+					foreach ( is_string( $url ) && $url !== '' ? $self->tracker_paths() : [] as $path ) {
+						if ( stripos( $url, $path ) !== false ) {
+							return false;
+						}
+					}
+
+					return $value;
+				},
+				10,
+				4
+			);
+		}
+
 		add_filter(
 			'wphb_dont_combine_handles',
-			static function ( $skip, $handle = '' ) use ( $handles ) {
-				return $skip || in_array( $handle, $handles(), true );
+			static function ( $skip, $handle = '' ) use ( $self ) {
+				return $skip || in_array( $handle, array_merge( $self->handles, $self->dependency_handles() ), true );
 			},
 			10,
 			2

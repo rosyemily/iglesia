@@ -1,14 +1,34 @@
 import { __, sprintf } from '@wordpress/i18n';
+import { cleanForSlug } from '@wordpress/url';
 import { createCheck } from '@SeoPopup/components/page-seo-checks/analyzer/content-checks';
+import { decodeEscapes } from '@SeoPopup/modal/permalink';
+
+/**
+ * Build a case-insensitive regex that matches the given fragment as a whole word.
+ *
+ * Unlike \b, this also works when the keyword starts or ends with punctuation
+ * (for example "D.O.P."), and accented letters count as letters. Keep it in sync
+ * with Utils::whole_word_pattern() in inc/analyzer/utils.php.
+ *
+ * @param {string} fragment - Regex fragment with special characters escaped.
+ * @return {RegExp} Whole word regex.
+ */
+const wholeWordRegExp = ( fragment ) =>
+	new RegExp(
+		`(?:^|[^\\p{L}\\p{M}\\p{N}_])${ fragment }(?![\\p{L}\\p{M}\\p{N}_])`,
+		'iu'
+	);
 
 // Helper function to check if keyword exists in text as a whole word (case-insensitive)
 const keywordExistsInText = ( text, keyword ) => {
-	if ( ! text || ! keyword ) {
+	// Surrounding spaces (for example while typing) are not part of the whole word.
+	const trimmedKeyword = keyword ? keyword.trim() : '';
+	if ( ! text || ! trimmedKeyword ) {
 		return false;
 	}
 
-	const escaped = keyword.replace( /[.*+?^${}()|[\]\\]/g, '\\$&' );
-	return new RegExp( `\\b${ escaped }\\b`, 'i' ).test( text );
+	const escaped = trimmedKeyword.replace( /[.*+?^${}()|[\]\\]/g, '\\$&' );
+	return wholeWordRegExp( escaped ).test( text );
 };
 
 /**
@@ -46,23 +66,21 @@ const normalizeText = ( text ) => {
  * @return {boolean} True if keyword matches text using flexible rules.
  */
 const keywordMatchesFlexible = ( text, keyword ) => {
-	if ( ! text || ! keyword ) {
+	// Surrounding spaces (for example while typing) are not part of the whole word.
+	const trimmedKeyword = keyword ? keyword.trim() : '';
+	if ( ! text || ! trimmedKeyword ) {
 		return false;
 	}
 
 	const normalizedText = normalizeText( text );
-	const normalizedKeyword = normalizeText( keyword );
+	const normalizedKeyword = normalizeText( trimmedKeyword );
 
 	// Direct match after diacritics normalization (whole word only).
 	const escapedNormalized = normalizedKeyword.replace(
 		/[.*+?^${}()|[\]\\]/g,
 		'\\$&'
 	);
-	if (
-		new RegExp( `\\b${ escapedNormalized }\\b`, 'iu' ).test(
-			normalizedText
-		)
-	) {
+	if ( wholeWordRegExp( escapedNormalized ).test( normalizedText ) ) {
 		return true;
 	}
 
@@ -78,11 +96,7 @@ const keywordMatchesFlexible = ( text, keyword ) => {
 			/[.*+?^${}()|[\]\\]/g,
 			'\\$&'
 		);
-		if (
-			new RegExp( `\\b${ escapedCompound }\\b`, 'iu' ).test(
-				normalizedText
-			)
-		) {
+		if ( wholeWordRegExp( escapedCompound ).test( normalizedText ) ) {
 			return true;
 		}
 
@@ -91,9 +105,8 @@ const keywordMatchesFlexible = ( text, keyword ) => {
 		const escapedWords = keywordWords.map( ( w ) =>
 			w.replace( /[.*+?^${}()|[\]\\]/g, '\\$&' )
 		);
-		const pattern =
-			'\\b' + escapedWords.join( '\\s+(?:\\S+\\s+){0,1}' ) + '\\b';
-		if ( new RegExp( pattern, 'iu' ).test( normalizedText ) ) {
+		const pattern = escapedWords.join( '\\s+(?:\\S+\\s+){0,1}' );
+		if ( wholeWordRegExp( pattern ).test( normalizedText ) ) {
 			return true;
 		}
 	}
@@ -227,11 +240,26 @@ export const checkKeywordInUrl = ( url, keyword ) => {
 	const urlFriendlyKeyword = keyword.toLowerCase().replace( /\s+/g, '-' );
 	const urlLower = url.toLowerCase();
 
+	// A slug drops punctuation and accents, so also look for the keyword the way
+	// WordPress turns it into a slug, against the decoded URL.
+	const keywordAsSlug = cleanForSlug( keyword ).replace( /-/g, ' ' );
+	const urlAsWords = decodeEscapes( url ).replace( /-/g, ' ' );
+
+	// cleanForSlug() also drops combining marks, such as Hindi vowel signs,
+	// which WordPress keeps in the slug. So also compare the keyword with only
+	// its punctuation removed.
+	const keywordWithMarks = keyword
+		.replace( /[^\p{L}\p{M}\p{N}\s_-]+/gu, '' )
+		.replace( /-/g, ' ' )
+		.trim();
+
 	if (
 		urlLower.includes( urlFriendlyKeyword ) ||
 		keywordExistsInText( url, keyword ) ||
 		keywordMatchesFlexible( url, keyword ) ||
-		keywordMatchesFlexible( url.replace( /-/g, ' ' ), keyword )
+		keywordMatchesFlexible( url.replace( /-/g, ' ' ), keyword ) ||
+		keywordMatchesFlexible( urlAsWords, keywordAsSlug ) ||
+		keywordMatchesFlexible( urlAsWords, keywordWithMarks )
 	) {
 		return createCheck( {
 			id: 'keyword_in_url',

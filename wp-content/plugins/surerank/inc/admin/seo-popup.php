@@ -65,6 +65,10 @@ class Seo_Popup {
 		add_action( 'rest_api_init', [ $this, 'register_status_route' ] );
 		add_action( 'admin_enqueue_scripts', [ $this, 'enqueue_admin_bar_live' ] );
 		add_action( 'wp_enqueue_scripts', [ $this, 'enqueue_admin_bar_live' ] );
+		/* The encoded permalink for the Classic Editor URL length check, refreshed with every slug edit. */
+		add_filter( 'get_sample_permalink_html', [ $this, 'add_encoded_permalink' ], 10, 4 );
+		/* The same template for the Block Editor, refreshed with every save. */
+		add_action( 'rest_api_init', [ $this, 'register_url_template_field' ] );
 	}
 
 	/**
@@ -496,6 +500,72 @@ class Seo_Popup {
 	}
 
 	/**
+	 * Add the encoded permalink to the Classic Editor slug box.
+	 *
+	 * The box shows the permalink and the slug decoded, so `%3f` reads as `?`
+	 * and a parent slug in another script reads as that script. WordPress
+	 * rebuilds this HTML after every slug edit, so data kept in it stays
+	 * current without a request of its own.
+	 *
+	 * @param string      $html    Sample permalink HTML.
+	 * @param int         $post_id Post ID.
+	 * @param string|null $title   New title.
+	 * @param string|null $name    New slug.
+	 * @since 1.11.2
+	 * @return string
+	 */
+	public function add_encoded_permalink( $html, $post_id, $title = null, $name = null ) {
+		[ $template, $slug ] = self::server_url_template( (int) $post_id, $title, $name );
+
+		if ( '' === $template ) {
+			return $html;
+		}
+
+		return $html . sprintf(
+			'<span id="surerank-encoded-permalink" hidden data-template="%1$s" data-slug="%2$s"></span>',
+			esc_attr( $template ),
+			esc_attr( $slug )
+		);
+	}
+
+	/**
+	 * Add the URL length template to single-post REST responses in the edit context.
+	 *
+	 * The Block Editor keeps the saved post from REST and refreshes it on every
+	 * save, so a parent change saved without a reload is reflected. Lists such
+	 * as the parent page picker are skipped, since each value costs a slug
+	 * lookup.
+	 *
+	 * @since 1.11.2
+	 * @return void
+	 */
+	public function register_url_template_field(): void {
+		foreach ( get_post_types( [ 'show_in_rest' => true ] ) as $post_type ) {
+			register_rest_field(
+				$post_type,
+				'surerank_url_template',
+				[
+					'get_callback' => static function ( $data, $field, $request ) {
+						$post_id = (int) ( $data['id'] ?? 0 );
+
+						if ( ! $request instanceof \WP_REST_Request || 'edit' !== $request['context'] || ! isset( $request['id'] ) || ! current_user_can( 'edit_post', $post_id ) ) {
+							return null;
+						}
+
+						return self::server_url_template( $post_id )[0];
+					},
+					'schema'       => [
+						'description' => __( 'Permalink template the URL length check counts, with the slug as a placeholder.', 'surerank' ),
+						'type'        => [ 'string', 'null' ],
+						'context'     => [ 'edit' ],
+						'readonly'    => true,
+					],
+				]
+			);
+		}
+	}
+
+	/**
 	 * Detect the current editor type.
 	 *
 	 * @param \WP_Screen|null $screen Current screen object.
@@ -589,6 +659,103 @@ class Seo_Popup {
 	}
 
 	/**
+	 * The post's sample permalink and slug as get_permalink() writes them.
+	 *
+	 * The URL length check on the server counts get_permalink(), where the
+	 * static parts keep their characters and the slugs of the post and its
+	 * parents stay percent-encoded. get_sample_permalink() runs those slugs
+	 * through the editable_slug filter, which urldecodes them for display. So
+	 * urldecode is lifted for this one call and the hook is then put back as
+	 * it was, callback order included, since removing and re-adding it would
+	 * move it after esc_textarea for the rest of the request.
+	 *
+	 * @param int         $post_id Post ID.
+	 * @param string|null $title   New title, as get_sample_permalink() takes it.
+	 * @param string|null $name    New slug, as get_sample_permalink() takes it.
+	 * @since 1.11.2
+	 * @return array{0: string, 1: string} Template with %postname% or %pagename% (empty when the permalink has no slug), and the encoded slug.
+	 */
+	public static function encoded_sample_permalink( int $post_id, $title = null, $name = null ): array {
+		global $wp_filter;
+
+		if ( ! function_exists( 'get_sample_permalink' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/post.php';
+		}
+
+		$hook     = $wp_filter['editable_slug'] ?? null;
+		$original = $hook instanceof \WP_Hook ? clone $hook : null;
+		$priority = has_filter( 'editable_slug', 'urldecode' );
+
+		try {
+			if ( false !== $priority ) {
+				remove_filter( 'editable_slug', 'urldecode', $priority );
+			}
+
+			[ $template, $slug ] = get_sample_permalink( $post_id, $title, $name );
+		} finally {
+			if ( null !== $original ) {
+				$wp_filter['editable_slug'] = $original; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restoring the hook exactly as it was before this call.
+			}
+		}
+
+		$template = (string) $template;
+
+		return [
+			str_contains( $template, '%postname%' ) || str_contains( $template, '%pagename%' ) ? $template : '',
+			(string) $slug,
+		];
+	}
+
+	/**
+	 * The template and slug of the URL the server's URL length check counts.
+	 *
+	 * Mirrors Utils::get_post_base_url(): get_permalink(), except the front
+	 * page, which it counts as its slug under the home URL. An attachment's
+	 * get_permalink() adds `attachment/` before a numeric name or under a
+	 * %category% structure, which the sample template leaves out, so its
+	 * template comes from get_permalink() for the slug in the box, where core
+	 * always puts the name last. Attachments are edited only in the Classic
+	 * Editor, which asks the server again after every slug edit.
+	 *
+	 * @param int         $post_id Post ID.
+	 * @param string|null $title   New title, as get_sample_permalink() takes it.
+	 * @param string|null $name    New slug, as get_sample_permalink() takes it.
+	 * @since 1.11.2
+	 * @return array{0: string, 1: string} Template with %postname% or %pagename% (empty when there is none), and the encoded slug.
+	 */
+	public static function server_url_template( int $post_id, $title = null, $name = null ): array {
+		$post = get_post( $post_id );
+
+		if ( ! $post instanceof \WP_Post ) {
+			return [ '', '' ];
+		}
+
+		[ $template, $slug ] = self::encoded_sample_permalink( $post_id, $title, $name );
+
+		if ( (int) get_option( 'page_on_front' ) === $post_id ) {
+			return [ trailingslashit( home_url() ) . '%pagename%/', $slug ];
+		}
+
+		if ( 'attachment' === $post->post_type ) {
+			// Whether core adds `attachment/` depends on the name itself, so the link is built for the slug in the box.
+			$named            = clone $post;
+			$named->post_name = $slug;
+			$link             = (string) get_permalink( $named );
+			$saved            = '/' . $slug;
+			$at               = '' === $slug ? false : strrpos( $link, $saved );
+			$rest             = false === $at ? '' : substr( $link, $at + strlen( $saved ) );
+
+			if ( false === $at || ! in_array( $rest, [ '', '/' ], true ) ) {
+				return [ '', '' ];
+			}
+
+			return [ substr( $link, 0, $at + 1 ) . '%postname%' . $rest, $slug ];
+		}
+
+		return [ $template, $slug ];
+	}
+
+	/**
 	 * Resolve the current object id for the admin bar in both contexts.
 	 *
 	 * @since 1.9.2
@@ -653,9 +820,10 @@ class Seo_Popup {
 				return [];
 			}
 			return [
-				'post_id'     => $post_id,
-				'editor_type' => $editor_type,
-				'link'        => get_the_permalink( $post_id ),
+				'post_id'            => $post_id,
+				'editor_type'        => $editor_type,
+				'link'               => get_the_permalink( $post_id ),
+				'permalink_template' => 'block' === $editor_type ? self::server_url_template( $post_id )[0] : '',
 			];
 		}
 

@@ -13,16 +13,19 @@ use SureDonation\Inc\Admin\Admin_Bar;
 use SureDonation\Inc\Admin\Analytics;
 use SureDonation\Inc\Admin\Notice_Manager;
 use SureDonation\Inc\Admin\Notices;
+use SureDonation\Inc\API\Settings_API;
 use SureDonation\Inc\Ajax\Donation_Handler;
 use SureDonation\Inc\Emails\Email_Handler;
+use SureDonation\Inc\Emails\Email_Reports;
 use SureDonation\Inc\Assets\Register as Assets_Register;
 use SureDonation\Inc\Blocks\Register as Blocks_Register;
 use SureDonation\Inc\Campaigns\Campaign_Cpt;
 use SureDonation\Inc\Campaigns\Campaign_Meta_Tags;
 use SureDonation\Inc\Campaigns\Campaign_Page;
 use SureDonation\Inc\Database\Register as Database_Register;
-use SureDonation\Inc\Donor_User_Link;
+use SureDonation\Inc\Debug_Log;
 use SureDonation\Inc\FormEditor\Assets as FormEditor_Assets;
+use SureDonation\Inc\Helper;
 use SureDonation\Inc\Onboarding;
 use SureDonation\Inc\Privacy\Privacy_Data;
 use SureDonation\Inc\Payments\Offline\Offline_Frontend;
@@ -89,6 +92,11 @@ final class Plugin_Loader {
 			return;
 		}
 
+		// Class names only ever map to files under inc/; `..` never belongs in one.
+		if ( false !== strpos( $class_name, '..' ) ) {
+			return;
+		}
+
 		// Remove namespace prefix.
 		$class_name = str_replace( 'SureDonation\\', '', $class_name );
 
@@ -128,6 +136,10 @@ final class Plugin_Loader {
 	public function load_plugin() {
 		// Initialize database tables.
 		Database_Register::init();
+
+		// Debug log retention cron. Registered before anything that can write to
+		// the log, so the expiry hook exists on the request that first creates it.
+		Debug_Log::register_hooks();
 
 		// Back-fill notification identities once, in admin context only — it
 		// writes, and the path it repairs runs during donor payment requests.
@@ -189,6 +201,9 @@ final class Plugin_Loader {
 		// Register WordPress personal-data export/erase integration.
 		Privacy_Data::get_instance();
 
+		// Weekly donation digest: cron callback + schedule self-heal.
+		Email_Reports::get_instance();
+
 		// Initialize Stripe payment gateway.
 		Stripe_Settings::get_instance();
 		Stripe_Webhook::get_instance();
@@ -202,9 +217,6 @@ final class Plugin_Loader {
 		PayPal_Settings::get_instance();
 		PayPal_Frontend::get_instance();
 		PayPal_Webhook_Listener::get_instance();
-
-		// Initialize donor-user linking.
-		Donor_User_Link::get_instance();
 	}
 
 	/**
@@ -232,10 +244,38 @@ final class Plugin_Loader {
 				// Set redirect flag for onboarding.
 				update_option( '__suredonation_do_redirect', true );
 
+				// A missing install time marks a fresh install. Read it before
+				// it is recorded below. The uninstall data wipe deletes this key
+				// but keeps the options row, so it also catches a reinstall
+				// after a wipe.
+				$suredonation_is_fresh_install = false === get_option( 'suredonation_install_time' );
+
 				// Record install time for the review-notice grace period.
 				// add_option is a no-op if the value already exists, so it
 				// never clobbers a real install time on re-activation.
 				add_option( 'suredonation_install_time', time() );
+
+				// Turn on honeypot spam protection for fresh installs only.
+				// A saved spam protection choice is never overwritten.
+				if ( $suredonation_is_fresh_install && null === Helper::get_suredonation_option( Settings_API::SPAM_OPTION_KEY ) ) {
+					Helper::update_suredonation_option( Settings_API::SPAM_OPTION_KEY, [ 'honeypot' => true ] );
+				}
+
+				// Drop any uninstall consent breadcrumb left for Pro.
+				//
+				// uninstall.php writes it when this plugin is deleted with the
+				// opt-in on and Pro still installed, so Pro can honour the same
+				// consent when it is deleted afterwards. Free being here again
+				// ends that handover: consent is deliberately not inherited
+				// across a reinstall, and the live toggle is authoritative from
+				// now on. Without this the breadcrumb would outlive the decision
+				// that produced it.
+				$suredonation_options = get_option( 'suredonation_options', [] );
+
+				if ( is_array( $suredonation_options ) && isset( $suredonation_options['uninstall_consent_at'] ) ) {
+					unset( $suredonation_options['uninstall_consent_at'] );
+					update_option( 'suredonation_options', $suredonation_options );
+				}
 
 				// Register the donor role.
 				if ( ! get_role( 'suredonation_donor' ) ) {
@@ -257,6 +297,9 @@ final class Plugin_Loader {
 				// Otherwise the webhook reconciliation stays in cron after the
 				// plugin is gone, firing at a callback that no longer exists.
 				wp_clear_scheduled_hook( Stripe_Settings::WEBHOOK_SYNC_HOOK );
+				wp_clear_scheduled_hook( Email_Reports::CRON_HOOK );
+				wp_clear_scheduled_hook( PayPal_Settings::RELAY_REGISTER_HOOK );
+				wp_clear_scheduled_hook( Debug_Log::EXPIRY_HOOK );
 			}
 		);
 
